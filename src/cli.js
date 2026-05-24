@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { createInterface } from "node:readline/promises";
+import { clearScreenDown, cursorTo, emitKeypressEvents } from "node:readline";
 import { stdin as input, stdout as output } from "node:process";
 import { fetchModels, importModels } from "./core.js";
 
-const VERSION = "0.1.2";
+const VERSION = "0.1.3";
 
 async function main() {
   const args = process.argv.slice(2);
@@ -36,9 +37,8 @@ async function runInteractiveImport() {
     throw new Error("No models found");
   }
 
-  printModelTable(models);
-  const selection = await promptValue("Models to import (all, numbers, or model IDs)", { defaultValue: "all" });
-  const { allModels, modelIds, modelIndexes } = parseModelSelection(selection);
+  const selection = await promptModelSelection(models);
+  const { allModels, modelIds, modelIndexes } = selection;
 
   const result = await importModels({
     baseUrl,
@@ -54,6 +54,16 @@ async function runInteractiveImport() {
   console.error(`config: ${result.configPath}`);
   console.error(`selected: ${result.selectedModels.length}`);
   console.error(`added: ${result.addedModels.length}, updated: ${result.updatedModels.length}, skipped: ${result.skippedModels.length}`);
+}
+
+async function promptModelSelection(models) {
+  if (!input.isTTY || !output.isTTY) {
+    printModelTable(models);
+    const selection = await promptValue("Models to import (all, numbers, or model IDs)", { defaultValue: "all" });
+    return parseModelSelection(selection);
+  }
+
+  return await pickModelsInteractive(models);
 }
 
 function parseModelSelection(inputValue) {
@@ -89,6 +99,145 @@ async function promptValue(label, options = {}) {
   return value;
 }
 
+async function pickModelsInteractive(models) {
+  return await new Promise((resolve, reject) => {
+    emitKeypressEvents(input);
+    if (typeof input.setRawMode === "function") {
+      input.setRawMode(true);
+    }
+    input.resume();
+    output.write("\x1b[?25l");
+
+    const state = {
+      cursor: 0,
+      selected: new Set(),
+      done: false
+    };
+
+    const cleanup = () => {
+      if (state.done) {
+        return;
+      }
+      state.done = true;
+      input.off("keypress", onKeypress);
+      input.pause();
+      if (typeof input.setRawMode === "function") {
+        input.setRawMode(false);
+      }
+      output.write("\x1b[?25h");
+      output.write("\n");
+    };
+
+    const finish = (selection) => {
+      cleanup();
+      resolve(selection);
+    };
+
+    const cancel = (message) => {
+      cleanup();
+      reject(new Error(message));
+    };
+
+    const render = () => {
+      cursorTo(output, 0, 0);
+      clearScreenDown(output);
+
+      const width = Math.max(output.columns || 80, 40);
+      output.write("Select models to import\n");
+      output.write("Space toggle  Enter confirm  a all  n none  q cancel\n");
+      output.write(`Selected ${state.selected.size}/${models.length}\n\n`);
+
+      for (const [index, model] of models.entries()) {
+        const active = index === state.cursor ? ">" : " ";
+        const checked = state.selected.has(index) ? "[x]" : "[ ]";
+        const limits = [
+          model.contextWindow ? `ctx=${model.contextWindow}` : undefined,
+          model.maxTokens ? `out=${model.maxTokens}` : undefined
+        ].filter(Boolean).join(", ");
+        const line = `${active} ${checked} ${model.id} (${model.ownedBy})${limits ? ` [${limits}]` : ""}`;
+        output.write(`${truncateForWidth(line, width)}\n`);
+      }
+    };
+
+    const toggleCurrent = () => {
+      if (state.selected.has(state.cursor)) {
+        state.selected.delete(state.cursor);
+      } else {
+        state.selected.add(state.cursor);
+      }
+    };
+
+    const selectAll = () => {
+      state.selected = new Set(models.map((_, index) => index));
+    };
+
+    const selectNone = () => {
+      state.selected.clear();
+    };
+
+    const resolveSelection = () => {
+      if (state.selected.size === 0) {
+        state.selected.add(state.cursor);
+      }
+
+      const selectedIndexes = Array.from(state.selected.values()).sort((a, b) => a - b);
+      if (selectedIndexes.length === models.length) {
+        finish({ allModels: true });
+        return;
+      }
+      finish({ modelIndexes: selectedIndexes.map((index) => index + 1) });
+    };
+
+    const onKeypress = (_char, key) => {
+      if (!key) {
+        return;
+      }
+
+      switch (key.name) {
+        case "up":
+        case "k":
+          state.cursor = (state.cursor - 1 + models.length) % models.length;
+          render();
+          return;
+        case "down":
+        case "j":
+          state.cursor = (state.cursor + 1) % models.length;
+          render();
+          return;
+        case "space":
+          toggleCurrent();
+          render();
+          return;
+        case "return":
+          resolveSelection();
+          return;
+        case "a":
+          selectAll();
+          render();
+          return;
+        case "n":
+          selectNone();
+          render();
+          return;
+        case "q":
+        case "escape":
+          cancel("Model selection cancelled");
+          return;
+        case "c":
+          if (key.ctrl) {
+            cancel("Model selection cancelled");
+          }
+          return;
+        default:
+          return;
+      }
+    };
+
+    input.on("keypress", onKeypress);
+    render();
+  });
+}
+
 function printModelTable(models) {
   console.error(`\nAvailable models (${models.length}):`);
   for (const [index, model] of models.entries()) {
@@ -99,6 +248,16 @@ function printModelTable(models) {
     console.error(`${String(index + 1).padStart(3, " ")}. ${model.id} (${model.ownedBy})${limits ? ` [${limits}]` : ""}`);
   }
   console.error("");
+}
+
+function truncateForWidth(text, width) {
+  if (text.length <= width) {
+    return text;
+  }
+  if (width <= 1) {
+    return text.slice(0, width);
+  }
+  return `${text.slice(0, width - 1)}…`;
 }
 
 function printHelp() {

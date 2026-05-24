@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.3
+
+- Documented the interactive model list display format in the README.
+- Added keyboard-driven model selection with arrow keys, `Space`, and `Enter`.
+
 ## 0.1.2
 
 - Renamed the npm package to `@seqyuan/pimodel`.

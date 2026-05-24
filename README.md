@@ -23,7 +23,29 @@ The tool will interactively prompt for:
 | Base URL | Provider base URL (e.g. `https://api.openai.com`) |
 | API Key | API key; leave empty for local providers |
 | Provider name | PI provider name to create or update |
-| Models | Which models to import (`all`, numbers, or model IDs) |
+| Models | Choose models interactively from the fetched provider catalog |
+
+When models are discovered, the CLI renders them in this format:
+
+```text
+Available models (14):
+  1. custom (unknown) [out=64000]
+  2. auto (unknown) [out=64000]
+  3. ring-2.6-1t (unknown) [ctx=262144, out=32800]
+  4. mimo-v2.5-pro (unknown) [ctx=1000000, out=131000]
+  5. gpt-5.3-codex (unknown) [ctx=400000, out=128000]
+```
+
+Interactive model selection keys:
+
+- `Up` / `Down`: move
+- `Space`: select or unselect the current model
+- `Enter`: confirm selection
+- `a`: select all models
+- `n`: clear selection
+- `q`: cancel
+
+If no model is explicitly checked, pressing `Enter` imports the currently highlighted model.
 
 ## Output
 
