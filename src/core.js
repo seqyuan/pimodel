@@ -1,71 +1,11 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 
-export interface RemoteModel {
-  id: string;
-  name: string;
-  ownedBy: string;
-  contextWindow?: number;
-  maxTokens?: number;
-}
-
-export interface PiModel {
-  id: string;
-  name: string;
-  reasoning?: boolean;
-  contextWindow: number;
-  maxTokens: number;
-}
-
-export interface ProviderConfig {
-  name?: string;
-  baseUrl?: string;
-  api?: string;
-  apiKey?: string;
-  headers?: Record<string, string>;
-  authHeader?: boolean;
-  models?: PiModel[];
-}
-
-export interface ModelsConfig {
-  providers: Record<string, ProviderConfig>;
-}
-
-export interface ImportOptions {
-  provider: string;
-  baseUrl: string;
-  apiKey?: string;
-  modelIds?: string[];
-  modelIndexes?: number[];
-  allModels?: boolean;
-  configPath?: string;
-  api?: string;
-  enrich?: boolean;
-  dryRun?: boolean;
-  replaceExisting?: boolean;
-  includeProviderPrefix?: boolean;
-}
-
-export interface ImportResult {
-  configPath: string;
-  provider: string;
-  matchedProvider?: string;
-  baseUrl: string;
-  fetchedModels: RemoteModel[];
-  selectedModels: RemoteModel[];
-  piModels: PiModel[];
-  addedModels: PiModel[];
-  updatedModels: PiModel[];
-  skippedModels: PiModel[];
-  createdProvider: boolean;
-  dryRun: boolean;
-}
-
 const DEFAULT_PI_CONFIG_RELATIVE_PATH = ".pi/agent/models.json";
 
-const DEFAULT_CONFIGS: Record<string, { contextWindow: number; maxTokens: number }> = {
+const DEFAULT_CONFIGS = {
   claude: { contextWindow: 200000, maxTokens: 16000 },
   gpt: { contextWindow: 200000, maxTokens: 16000 },
   deepseek: { contextWindow: 128000, maxTokens: 8192 },
@@ -101,7 +41,7 @@ const MAX_TOKENS_KEYS = [
   "completion_token_limit"
 ];
 
-export function getDefaultModelsConfigPath(): string {
+export function getDefaultModelsConfigPath() {
   const agentDir = process.env.PI_CODING_AGENT_DIR?.trim();
   if (agentDir) {
     return join(agentDir, "models.json");
@@ -109,11 +49,11 @@ export function getDefaultModelsConfigPath(): string {
   return join(homedir(), DEFAULT_PI_CONFIG_RELATIVE_PATH);
 }
 
-export function normalizeBaseUrl(baseUrl: string): string {
+export function normalizeBaseUrl(baseUrl) {
   return baseUrl.trim().replace(/\/+$/, "");
 }
 
-export function getModelListEndpoints(baseUrl: string): string[] {
+export function getModelListEndpoints(baseUrl) {
   const normalized = normalizeBaseUrl(baseUrl);
   return unique([
     `${normalized}/v1/models`,
@@ -123,10 +63,10 @@ export function getModelListEndpoints(baseUrl: string): string[] {
   ]);
 }
 
-export async function fetchModels(baseUrl: string, apiKey = "", log: (message: string) => void = () => {}): Promise<RemoteModel[]> {
+export async function fetchModels(baseUrl, apiKey = "", log = () => {}) {
   const headers = buildHeaders(apiKey);
-  let payload: unknown;
-  let connectedEndpoint: string | undefined;
+  let payload;
+  let connectedEndpoint;
 
   for (const endpoint of getModelListEndpoints(baseUrl)) {
     try {
@@ -158,9 +98,9 @@ export async function fetchModels(baseUrl: string, apiKey = "", log: (message: s
   return parseModelList(payload);
 }
 
-export function parseModelList(payload: unknown): RemoteModel[] {
+export function parseModelList(payload) {
   const modelsData = getModelsData(payload);
-  const models: RemoteModel[] = [];
+  const models = [];
 
   for (const item of modelsData) {
     if (typeof item === "string") {
@@ -189,12 +129,12 @@ export function parseModelList(payload: unknown): RemoteModel[] {
   return models;
 }
 
-export function selectModels(models: RemoteModel[], options: Pick<ImportOptions, "allModels" | "modelIds" | "modelIndexes">): RemoteModel[] {
+export function selectModels(models, options) {
   if (options.allModels || (!options.modelIds?.length && !options.modelIndexes?.length)) {
     return [...models];
   }
 
-  const selected = new Map<string, RemoteModel>();
+  const selected = new Map();
   for (const index of options.modelIndexes ?? []) {
     const model = models[index - 1];
     if (model) {
@@ -218,12 +158,7 @@ export function selectModels(models: RemoteModel[], options: Pick<ImportOptions,
   return Array.from(selected.values());
 }
 
-export async function enrichModelsWithRemoteMetadata(
-  baseUrl: string,
-  apiKey: string | undefined,
-  models: RemoteModel[],
-  log: (message: string) => void = () => {}
-): Promise<RemoteModel[]> {
+export async function enrichModelsWithRemoteMetadata(baseUrl, apiKey, models, log = () => {}) {
   const enriched = models.map((model) => ({ ...model }));
   const needDetail = enriched.filter((model) => model.contextWindow === undefined || model.maxTokens === undefined);
 
@@ -247,7 +182,7 @@ export async function enrichModelsWithRemoteMetadata(
   return enriched;
 }
 
-export async function fetchModelDetail(baseUrl: string, apiKey: string, modelId: string): Promise<Record<string, unknown> | undefined> {
+export async function fetchModelDetail(baseUrl, apiKey, modelId) {
   const headers = buildHeaders(apiKey);
   const normalized = normalizeBaseUrl(baseUrl);
   const encodedModelId = encodeURIComponent(modelId);
@@ -298,11 +233,11 @@ export async function fetchModelDetail(baseUrl: string, apiKey: string, modelId:
   return undefined;
 }
 
-export function convertToPiModels(models: RemoteModel[], includeProviderPrefix = false, provider?: string): PiModel[] {
+export function convertToPiModels(models, includeProviderPrefix = false, provider) {
   return models.map((model) => {
     const fallback = estimateModelParams(model.id);
     const id = includeProviderPrefix && provider ? `${provider}/${model.id}` : model.id;
-    const piModel: PiModel = {
+    const piModel = {
       id,
       name: model.name ?? model.id,
       contextWindow: model.contextWindow ?? fallback.contextWindow,
@@ -317,7 +252,7 @@ export function convertToPiModels(models: RemoteModel[], includeProviderPrefix =
   });
 }
 
-export async function importModels(options: ImportOptions, log: (message: string) => void = () => {}): Promise<ImportResult> {
+export async function importModels(options, log = () => {}) {
   const configPath = options.configPath ?? getDefaultModelsConfigPath();
   const baseUrl = normalizeBaseUrl(options.baseUrl);
   const fetchedModels = await fetchModels(baseUrl, options.apiKey, log);
@@ -357,7 +292,7 @@ export async function importModels(options: ImportOptions, log: (message: string
   };
 }
 
-export async function readModelsConfig(configPath: string): Promise<ModelsConfig> {
+export async function readModelsConfig(configPath) {
   if (!existsSync(configPath)) {
     return { providers: {} };
   }
@@ -367,7 +302,7 @@ export async function readModelsConfig(configPath: string): Promise<ModelsConfig
     return { providers: {} };
   }
 
-  const parsed = JSON.parse(content) as unknown;
+  const parsed = JSON.parse(content);
   if (!isRecord(parsed)) {
     return { providers: {} };
   }
@@ -376,27 +311,10 @@ export async function readModelsConfig(configPath: string): Promise<ModelsConfig
     return { providers: {} };
   }
 
-  return parsed as unknown as ModelsConfig;
+  return parsed;
 }
 
-export function mergeProviderConfig(
-  config: ModelsConfig,
-  options: {
-    provider: string;
-    baseUrl: string;
-    apiKey?: string;
-    api: string;
-    models: PiModel[];
-    replaceExisting?: boolean;
-  }
-): {
-  config: ModelsConfig;
-  providerName: string;
-  addedModels: PiModel[];
-  updatedModels: PiModel[];
-  skippedModels: PiModel[];
-  createdProvider: boolean;
-} {
+export function mergeProviderConfig(config, options) {
   const providers = { ...(config.providers ?? {}) };
   const normalizedBaseUrl = normalizeBaseUrl(options.baseUrl);
   let providerName = options.provider;
@@ -409,9 +327,9 @@ export function mergeProviderConfig(
   }
 
   const existingProvider = providers[providerName];
-  const addedModels: PiModel[] = [];
-  const updatedModels: PiModel[] = [];
-  const skippedModels: PiModel[] = [];
+  const addedModels = [];
+  const updatedModels = [];
+  const skippedModels = [];
 
   if (!existingProvider) {
     providers[providerName] = {
@@ -470,7 +388,7 @@ export function mergeProviderConfig(
   };
 }
 
-export function extractModelLimits(modelData: unknown): Partial<Pick<RemoteModel, "contextWindow" | "maxTokens">> {
+export function extractModelLimits(modelData) {
   const contextWindow = findNumericField(modelData, CONTEXT_WINDOW_KEYS);
   const maxTokens = findNumericField(modelData, MAX_TOKENS_KEYS);
   return {
@@ -479,7 +397,7 @@ export function extractModelLimits(modelData: unknown): Partial<Pick<RemoteModel
   };
 }
 
-export function estimateModelParams(modelId: string): { contextWindow: number; maxTokens: number; reasoning?: boolean } {
+export function estimateModelParams(modelId) {
   const lower = modelId.toLowerCase();
 
   if (lower.includes("claude")) {
@@ -504,7 +422,7 @@ export function estimateModelParams(modelId: string): { contextWindow: number; m
   return { ...DEFAULT_CONFIGS.default };
 }
 
-function getModelsData(payload: unknown): unknown[] {
+function getModelsData(payload) {
   if (Array.isArray(payload)) {
     return payload;
   }
@@ -521,7 +439,7 @@ function getModelsData(payload: unknown): unknown[] {
   throw new Error("Could not parse model response format");
 }
 
-function findNumericField(data: unknown, keys: string[]): number | undefined {
+function findNumericField(data, keys) {
   if (Array.isArray(data)) {
     for (const item of data) {
       const found = findNumericField(item, keys);
@@ -557,7 +475,7 @@ function findNumericField(data: unknown, keys: string[]): number | undefined {
   return undefined;
 }
 
-function parseTokenLimit(value: unknown): number | undefined {
+function parseTokenLimit(value) {
   if (typeof value === "boolean") {
     return undefined;
   }
@@ -584,17 +502,17 @@ function parseTokenLimit(value: unknown): number | undefined {
   return number > 0 ? Math.trunc(number) : undefined;
 }
 
-function keyMatches(actualKey: string, expectedKey: string): boolean {
+function keyMatches(actualKey, expectedKey) {
   const actual = normalizeKey(actualKey);
   const expected = normalizeKey(expectedKey);
   return actual === expected || actual.endsWith(`.${expected}`);
 }
 
-function normalizeKey(key: string): string {
+function normalizeKey(key) {
   return key.toLowerCase().replace(/[^a-z0-9.]/g, "");
 }
 
-function getStringField(record: Record<string, unknown>, keys: string[]): string | undefined {
+function getStringField(record, keys) {
   for (const key of keys) {
     const value = record[key];
     if (typeof value === "string" && value.trim()) {
@@ -604,14 +522,14 @@ function getStringField(record: Record<string, unknown>, keys: string[]): string
   return undefined;
 }
 
-function buildHeaders(apiKey: string): Record<string, string> {
+function buildHeaders(apiKey) {
   return apiKey.trim() ? { authorization: `Bearer ${apiKey.trim()}` } : {};
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function unique<T>(items: T[]): T[] {
+function unique(items) {
   return Array.from(new Set(items));
 }

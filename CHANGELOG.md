@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1
+
+- Simplified the package to a standalone interactive CLI published directly from the repo root.
+- Removed the PI extension entry and release-build packaging flow.
+- Removed publish-time preflight gates and pnpm-based install/build steps to keep the package lightweight.
+
 ## 0.1.0
 
 - Initial Node.js CLI for importing OpenAI-compatible models into PI.
