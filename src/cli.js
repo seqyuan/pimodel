@@ -3,7 +3,7 @@ import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 import { fetchModels, importModels } from "./core.js";
 
-const VERSION = "0.1.1";
+const VERSION = "0.1.2";
 
 async function main() {
   const args = process.argv.slice(2);
@@ -102,12 +102,12 @@ function printModelTable(models) {
 }
 
 function printHelp() {
-  console.log(`pimpo ${VERSION}
+  console.log(`pimodel ${VERSION}
 
 Import OpenAI-compatible provider models into PI models.json.
 
 Usage:
-  pimpo
+  pimodel
 
 The tool will interactively prompt for:
   Base URL      - Provider base URL (e.g. https://api.openai.com)

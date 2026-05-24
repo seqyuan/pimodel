@@ -1,19 +1,19 @@
-# pimpo
+# pimodel
 
-`pimpo` imports models from an OpenAI-compatible provider into PI's `models.json`.
+`pimodel` imports models from an OpenAI-compatible provider into PI's `models.json`.
 
 It is a lightweight Node.js CLI with no package runtime dependencies and no release build step.
 
 ## Install
 
 ```bash
-npm install -g pimpo
+npm install -g @seqyuan/pimodel
 ```
 
 ## Usage
 
 ```bash
-pimpo
+pimodel
 ```
 
 The tool will interactively prompt for:

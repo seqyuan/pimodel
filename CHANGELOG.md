@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2
+
+- Renamed the npm package to `@seqyuan/pimodel`.
+- Renamed the CLI command to `pimodel`.
+- Prepared the repository rename from `pimpo` to `pimodel`.
+
 ## 0.1.1
 
 - Simplified the package to a standalone interactive CLI published directly from the repo root.
