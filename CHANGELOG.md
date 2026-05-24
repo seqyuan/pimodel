@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4
+
+- Updated `--help` output to describe the interactive model picker keys.
+
 ## 0.1.3
 
 - Documented the interactive model list display format in the README.

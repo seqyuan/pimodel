@@ -4,7 +4,7 @@ import { clearScreenDown, cursorTo, emitKeypressEvents } from "node:readline";
 import { stdin as input, stdout as output } from "node:process";
 import { fetchModels, importModels } from "./core.js";
 
-const VERSION = "0.1.3";
+const VERSION = "0.1.4";
 
 async function main() {
   const args = process.argv.slice(2);
@@ -272,11 +272,19 @@ The tool will interactively prompt for:
   Base URL      - Provider base URL (e.g. https://api.openai.com)
   API Key       - API key; leave empty for local providers
   Provider name - PI provider name to create or update
-  Models        - Which models to import (all, numbers, or IDs)
+  Models        - Choose from the fetched model list
 
 Options:
   --help, -h     Show help
   --version, -v  Show version
+
+Interactive model picker:
+  Up / Down     Move
+  Space         Toggle current model
+  Enter         Confirm selection
+  a             Select all
+  n             Clear selection
+  q             Cancel
 `);
 }
 
