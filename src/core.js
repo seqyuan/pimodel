@@ -255,7 +255,7 @@ export function convertToPiModels(models, includeProviderPrefix = false, provide
 export async function importModels(options, log = () => {}) {
   const configPath = options.configPath ?? getDefaultModelsConfigPath();
   const baseUrl = normalizeBaseUrl(options.baseUrl);
-  const fetchedModels = await fetchModels(baseUrl, options.apiKey, log);
+  const fetchedModels = options.fetchedModels ?? await fetchModels(baseUrl, options.apiKey, log);
   const selectedModels = selectModels(fetchedModels, options);
   const enrichedModels = options.enrich === false
     ? selectedModels

@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1242" height="1660" viewBox="0 0 1242 1660">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#030712"/>
+      <stop offset="55%" stop-color="#091628"/>
+      <stop offset="100%" stop-color="#02040a"/>
+    </linearGradient>
+    <linearGradient id="accent2" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#35f0d8"/>
+      <stop offset="100%" stop-color="#4cf3ff"/>
+    </linearGradient>
+    <linearGradient id="panel2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#10192e"/>
+      <stop offset="100%" stop-color="#0b1020"/>
+    </linearGradient>
+    <filter id="glow2" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="7" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="blur2" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="24"/>
+    </filter>
+    <pattern id="grid2" width="96" height="96" patternUnits="userSpaceOnUse">
+      <path d="M 96 0 L 0 0 0 96" fill="none" stroke="#7deef0" stroke-opacity="0.05" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect width="1242" height="1660" fill="url(#bg2)"/>
+  <rect width="1242" height="1660" fill="url(#grid2)"/>
+
+  <circle cx="1040" cy="250" r="180" fill="#12d7bf" opacity="0.12" filter="url(#blur2)"/>
+  <circle cx="240" cy="1320" r="240" fill="#1258a7" opacity="0.09" filter="url(#blur2)"/>
+  <circle cx="950" cy="1380" r="220" fill="#19dfc6" opacity="0.08" filter="url(#blur2)"/>
+
+  <rect x="78" y="80" rx="18" ry="18" width="132" height="52" fill="#0a1525" stroke="url(#accent2)" stroke-width="1.4"/>
+  <text x="144" y="114" fill="#f1fbff" font-size="24" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif" font-weight="700" text-anchor="middle">pimodel</text>
+
+  <text x="88" y="258" fill="#ffffff" font-size="88" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif" font-weight="900">PI 配模</text>
+  <text x="88" y="392" fill="#ffffff" font-size="88" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif" font-weight="900">只要 3 步</text>
+  <text x="716" y="392" fill="#39f1de" font-size="78" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif" font-weight="900" filter="url(#glow2)">就能用</text>
+  <rect x="88" y="452" width="704" height="6" rx="3" fill="url(#accent2)"/>
+
+  <text x="90" y="502" fill="#d3eef4" font-size="32" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif" font-weight="500">
+    <tspan x="90" dy="0">输入 Base URL、API Key、选择模型</tspan>
+    <tspan x="90" dy="52">DeepSeek、Kimi、GLM、OpenAI 兼容都能接</tspan>
+  </text>
+
+  <g font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif" font-weight="700">
+    <rect x="88" y="618" width="1040" height="150" rx="28" fill="url(#panel2)" stroke="#37f1e0" stroke-opacity="0.5"/>
+    <circle cx="136" cy="693" r="38" fill="#0f2134" stroke="#39f1de" stroke-width="2"/>
+    <text x="136" y="703" font-size="34" fill="#39f1de" text-anchor="middle">1</text>
+    <text x="206" y="668" font-size="40" fill="#ffffff">输入 Base URL</text>
+    <text x="206" y="720" font-size="28" fill="#b9d6e2">例如 `https://api.deepseek.com` 或 `https://api.langrouter.ai`</text>
+
+    <rect x="88" y="798" width="1040" height="150" rx="28" fill="url(#panel2)" stroke="#37f1e0" stroke-opacity="0.5"/>
+    <circle cx="136" cy="873" r="38" fill="#0f2134" stroke="#39f1de" stroke-width="2"/>
+    <text x="136" y="883" font-size="34" fill="#39f1de" text-anchor="middle">2</text>
+    <text x="206" y="848" font-size="40" fill="#ffffff">输入 API Key</text>
+    <text x="206" y="900" font-size="28" fill="#b9d6e2">直接粘贴即可，适合没有编程基础的同学</text>
+
+    <rect x="88" y="978" width="1040" height="150" rx="28" fill="url(#panel2)" stroke="#37f1e0" stroke-opacity="0.5"/>
+    <circle cx="136" cy="1053" r="38" fill="#0f2134" stroke="#39f1de" stroke-width="2"/>
+    <text x="136" y="1063" font-size="34" fill="#39f1de" text-anchor="middle">3</text>
+    <text x="206" y="1028" font-size="40" fill="#ffffff">空格选择模型</text>
+    <text x="206" y="1080" font-size="28" fill="#b9d6e2">回车确认，重复配置也不会覆盖之前的模型</text>
+  </g>
+
+  <g transform="translate(760 1240)">
+    <rect x="0" y="0" width="390" height="278" rx="28" fill="#0d1526" stroke="#37f1e0" stroke-opacity="0.65"/>
+    <rect x="0" y="0" width="390" height="42" rx="28" fill="#121d35"/>
+    <circle cx="28" cy="20" r="6" fill="#3aeedc"/>
+    <circle cx="50" cy="20" r="6" fill="#52a7ff"/>
+    <circle cx="72" cy="20" r="6" fill="#ffd36b"/>
+    <text x="28" y="92" fill="#93a9c2" font-size="18" font-family="Inter, Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif">npm install -g @seqyuan/pimodel</text>
+    <text x="28" y="132" fill="#effbff" font-size="20" font-family="Inter, Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif" font-weight="700">pimodel</text>
+    <text x="28" y="172" fill="#34f1dd" font-size="18" font-family="Inter, Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif">Base URL  /  API Key  /  Models</text>
+    <rect x="28" y="206" width="334" height="16" rx="8" fill="#15223a"/>
+    <rect x="28" y="206" width="300" height="16" rx="8" fill="url(#accent2)"/>
+    <text x="28" y="242" fill="#dffcff" font-size="22" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif">不再手写 JSON 配置</text>
+  </g>
+
+  <g transform="translate(88 1214)">
+    <rect x="0" y="0" width="520" height="74" rx="22" fill="#09131f" stroke="#39f1de" stroke-opacity="0.65"/>
+    <text x="260" y="44" fill="#dffcff" font-size="24" text-anchor="middle" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif" font-weight="700">适合新手，也适合批量切换模型</text>
+  </g>
+
+  <g font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif" font-weight="700" font-size="26">
+    <rect x="88" y="1532" rx="18" ry="18" width="260" height="58" fill="#0b1627" stroke="#39f1de" stroke-opacity="0.55"/>
+    <text x="218" y="1569" fill="#edf9ff" text-anchor="middle">告别手写 models.json</text>
+    <rect x="374" y="1532" rx="18" ry="18" width="250" height="58" fill="#0b1627" stroke="#39f1de" stroke-opacity="0.55"/>
+    <text x="499" y="1569" fill="#edf9ff" text-anchor="middle">支持多个平台同时用</text>
+  </g>
+
+  <g opacity="0.24" stroke="#4af3e8" stroke-width="2" fill="none">
+    <path d="M 810 480 C 910 420, 980 360, 1140 320"/>
+    <path d="M 820 520 C 930 480, 1030 440, 1178 390"/>
+  </g>
+</svg>

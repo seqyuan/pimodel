@@ -4,7 +4,7 @@ import { clearScreenDown, cursorTo, emitKeypressEvents } from "node:readline";
 import { stdin as input, stdout as output } from "node:process";
 import { fetchModels, importModels } from "./core.js";
 
-const VERSION = "0.1.4";
+const VERSION = "0.2.0";
 
 async function main() {
   const args = process.argv.slice(2);
@@ -46,7 +46,8 @@ async function runInteractiveImport() {
     provider,
     allModels,
     modelIds,
-    modelIndexes
+    modelIndexes,
+    fetchedModels: models
   }, (message) => console.error(`- ${message}`));
 
   const action = result.createdProvider ? "created provider" : "updated provider";
@@ -185,7 +186,7 @@ async function pickModelsInteractive(models) {
         finish({ allModels: true });
         return;
       }
-      finish({ modelIndexes: selectedIndexes.map((index) => index + 1) });
+      finish({ modelIds: selectedIndexes.map((index) => models[index].id) });
     };
 
     const onKeypress = (_char, key) => {
