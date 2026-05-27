@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.3
+
+- Fixed provider re-imports to overwrite stored `baseUrl` and `apiKey` so connection settings can be corrected after an initial bad import.
+
 ## 0.2.2
 
 - Replaced the hand-rolled model picker with `@clack/prompts`.

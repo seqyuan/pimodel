@@ -372,9 +372,11 @@ export function mergeProviderConfig(config, options) {
 
   providers[providerName] = {
     ...existingProvider,
-    baseUrl: existingProvider.baseUrl ?? normalizedBaseUrl,
-    api: existingProvider.api ?? options.api,
-    ...(existingProvider.apiKey || !options.apiKey ? {} : { apiKey: options.apiKey }),
+    // When re-importing an existing provider, treat the latest connection settings
+    // as authoritative so users can fix wrong base URLs or rotate credentials.
+    baseUrl: normalizedBaseUrl,
+    api: options.api ?? existingProvider.api,
+    ...(options.apiKey ? { apiKey: options.apiKey } : {}),
     models: existingModels
   };
 
