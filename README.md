@@ -2,7 +2,7 @@
 
 `pimodel` imports models from an OpenAI-compatible provider into PI's `models.json`.
 
-It is a lightweight Node.js CLI with no package runtime dependencies and no release build step.
+It is a lightweight Node.js CLI with a small interactive prompt dependency and no release build step.
 
 ## Install
 
@@ -36,16 +36,16 @@ Available models (14):
   5. gpt-5.3-codex (unknown) [ctx=400000, out=128000]
 ```
 
-Interactive model selection keys:
+Interactive model selection behavior:
 
 - `Up` / `Down`: move
 - `Space`: select or unselect the current model
 - `Enter`: confirm selection
-- `a`: select all models
-- `n`: clear selection
-- `q`: cancel
+- `Ctrl+C`: cancel
 
-If no model is explicitly checked, pressing `Enter` imports the currently highlighted model.
+For large catalogs, the interactive picker uses a scrollable list instead of printing every model at once.
+The flow first lets you choose between importing all models or interactively selecting a subset.
+If you enter the multi-select picker and confirm with nothing checked, it imports all models.
 
 ## Output
 

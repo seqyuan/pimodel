@@ -1,6 +1,6 @@
 {
   "name": "@seqyuan/pimodel",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Import OpenAI-compatible model providers into PI models.json",
   "type": "module",
   "bin": {
@@ -27,5 +27,8 @@
     "openai-compatible",
     "cli"
   ],
+  "dependencies": {
+    "@clack/prompts": "^1.4.0"
+  },
   "license": "MIT"
 }

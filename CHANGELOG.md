@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.2
+
+- Replaced the hand-rolled model picker with `@clack/prompts`.
+- Changed large model catalogs to use a scrollable interactive list instead of rendering every model at once.
+- Added an upfront choice between importing all models and interactively selecting a subset.
+- Fixed `--version` to read from `package.json`.
+
 ## 0.1.4
 
 - Updated `--help` output to describe the interactive model picker keys.

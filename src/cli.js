@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import { createInterface } from "node:readline/promises";
-import { clearScreenDown, cursorTo, emitKeypressEvents } from "node:readline";
 import { stdin as input, stdout as output } from "node:process";
+import { cancel, isCancel, multiselect, select } from "@clack/prompts";
+import packageJson from "../package.json" with { type: "json" };
 import { fetchModels, importModels } from "./core.js";
 
-const VERSION = "0.2.0";
+const VERSION = packageJson.version;
 
 async function main() {
   const args = process.argv.slice(2);
@@ -101,164 +102,67 @@ async function promptValue(label, options = {}) {
 }
 
 async function pickModelsInteractive(models) {
-  return await new Promise((resolve, reject) => {
-    emitKeypressEvents(input);
-    if (typeof input.setRawMode === "function") {
-      input.setRawMode(true);
-    }
-    input.resume();
-    output.write("\x1b[?25l");
-
-    const state = {
-      cursor: 0,
-      selected: new Set(),
-      done: false
-    };
-
-    const cleanup = () => {
-      if (state.done) {
-        return;
-      }
-      state.done = true;
-      input.off("keypress", onKeypress);
-      input.pause();
-      if (typeof input.setRawMode === "function") {
-        input.setRawMode(false);
-      }
-      output.write("\x1b[?25h");
-      output.write("\n");
-    };
-
-    const finish = (selection) => {
-      cleanup();
-      resolve(selection);
-    };
-
-    const cancel = (message) => {
-      cleanup();
-      reject(new Error(message));
-    };
-
-    const render = () => {
-      cursorTo(output, 0, 0);
-      clearScreenDown(output);
-
-      const width = Math.max(output.columns || 80, 40);
-      output.write("Select models to import\n");
-      output.write("Space toggle  Enter confirm  a all  n none  q cancel\n");
-      output.write(`Selected ${state.selected.size}/${models.length}\n\n`);
-
-      for (const [index, model] of models.entries()) {
-        const active = index === state.cursor ? ">" : " ";
-        const checked = state.selected.has(index) ? "[x]" : "[ ]";
-        const limits = [
-          model.contextWindow ? `ctx=${model.contextWindow}` : undefined,
-          model.maxTokens ? `out=${model.maxTokens}` : undefined
-        ].filter(Boolean).join(", ");
-        const line = `${active} ${checked} ${model.id} (${model.ownedBy})${limits ? ` [${limits}]` : ""}`;
-        output.write(`${truncateForWidth(line, width)}\n`);
-      }
-    };
-
-    const toggleCurrent = () => {
-      if (state.selected.has(state.cursor)) {
-        state.selected.delete(state.cursor);
-      } else {
-        state.selected.add(state.cursor);
-      }
-    };
-
-    const selectAll = () => {
-      state.selected = new Set(models.map((_, index) => index));
-    };
-
-    const selectNone = () => {
-      state.selected.clear();
-    };
-
-    const resolveSelection = () => {
-      if (state.selected.size === 0) {
-        state.selected.add(state.cursor);
-      }
-
-      const selectedIndexes = Array.from(state.selected.values()).sort((a, b) => a - b);
-      if (selectedIndexes.length === models.length) {
-        finish({ allModels: true });
-        return;
-      }
-      finish({ modelIds: selectedIndexes.map((index) => models[index].id) });
-    };
-
-    const onKeypress = (_char, key) => {
-      if (!key) {
-        return;
-      }
-
-      switch (key.name) {
-        case "up":
-        case "k":
-          state.cursor = (state.cursor - 1 + models.length) % models.length;
-          render();
-          return;
-        case "down":
-        case "j":
-          state.cursor = (state.cursor + 1) % models.length;
-          render();
-          return;
-        case "space":
-          toggleCurrent();
-          render();
-          return;
-        case "return":
-          resolveSelection();
-          return;
-        case "a":
-          selectAll();
-          render();
-          return;
-        case "n":
-          selectNone();
-          render();
-          return;
-        case "q":
-        case "escape":
-          cancel("Model selection cancelled");
-          return;
-        case "c":
-          if (key.ctrl) {
-            cancel("Model selection cancelled");
-          }
-          return;
-        default:
-          return;
-      }
-    };
-
-    input.on("keypress", onKeypress);
-    render();
+  const indexWidth = String(models.length).length;
+  const mode = await select({
+    message: `Import ${models.length} discovered models`,
+    options: [
+      { value: "all", label: "Import all models", hint: "fast path for large catalogs" },
+      { value: "pick", label: "Choose models interactively", hint: "scrollable multi-select" }
+    ]
   });
+
+  if (isCancel(mode)) {
+    cancel("Model selection cancelled");
+    throw new Error("Model selection cancelled");
+  }
+  if (mode === "all") {
+    return { allModels: true };
+  }
+
+  const selectedIds = await multiselect({
+    message: `Select models to import (${models.length} available)`,
+    options: models.map((model, index) => ({
+      value: model.id,
+      label: `${String(index + 1).padStart(indexWidth, " ")}. ${model.id}`,
+      hint: formatModelDescription(model)
+    })),
+    maxItems: getModelPageSize(),
+    required: false
+  });
+
+  if (isCancel(selectedIds)) {
+    cancel("Model selection cancelled");
+    throw new Error("Model selection cancelled");
+  }
+  if (selectedIds.length === 0) {
+    return { allModels: true };
+  }
+
+  return { modelIds: selectedIds };
 }
 
 function printModelTable(models) {
   console.error(`\nAvailable models (${models.length}):`);
   for (const [index, model] of models.entries()) {
-    const limits = [
-      model.contextWindow ? `ctx=${model.contextWindow}` : undefined,
-      model.maxTokens ? `out=${model.maxTokens}` : undefined
-    ].filter(Boolean).join(", ");
-    console.error(`${String(index + 1).padStart(3, " ")}. ${model.id} (${model.ownedBy})${limits ? ` [${limits}]` : ""}`);
+    const description = formatModelDescription(model);
+    console.error(`${String(index + 1).padStart(3, " ")}. ${model.id}${description ? ` - ${description}` : ""}`);
   }
   console.error("");
 }
 
-function truncateForWidth(text, width) {
-  if (text.length <= width) {
-    return text;
-  }
-  if (width <= 1) {
-    return text.slice(0, width);
-  }
-  return `${text.slice(0, width - 1)}…`;
+function formatModelDescription(model) {
+  const parts = [
+    model.ownedBy || undefined,
+    model.contextWindow ? `ctx=${model.contextWindow}` : undefined,
+    model.maxTokens ? `out=${model.maxTokens}` : undefined
+  ].filter(Boolean);
+
+  return parts.join(" | ");
+}
+
+function getModelPageSize() {
+  const rows = output.rows ?? 24;
+  return Math.max(7, Math.min(18, rows - 8));
 }
 
 function printHelp() {
@@ -283,9 +187,10 @@ Interactive model picker:
   Up / Down     Move
   Space         Toggle current model
   Enter         Confirm selection
-  a             Select all
-  n             Clear selection
-  q             Cancel
+  0 selected    Imports all models
+  Ctrl+C        Cancel
+
+Large model catalogs are shown in a scrollable, paginated list.
 `);
 }
 
