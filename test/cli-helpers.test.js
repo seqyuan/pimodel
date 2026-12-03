@@ -47,10 +47,11 @@ test("parseArgs reads boolean and shorthand flags", () => {
   assert.deepEqual(parseArgs(["-h"]), { help: true });
   assert.deepEqual(parseArgs(["--version"]), { version: true });
   assert.deepEqual(parseArgs(["-v"]), { version: true });
-  assert.deepEqual(parseArgs(["--all", "--dry-run", "--replace", "--no-enrich"]), {
+  assert.deepEqual(parseArgs(["--all", "--dry-run", "--replace", "--allow-settings-change", "--no-enrich"]), {
     all: true,
     dryRun: true,
     replaceExisting: true,
+    allowSettingsChange: true,
     noEnrich: true
   });
 });

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
 import { stdin as input, stdout as output } from "node:process";
-import { cancel, isCancel, multiselect, password, select, text } from "@clack/prompts";
+import { cancel, confirm, isCancel, multiselect, password, select, text } from "@clack/prompts";
 import {
   CancelledError,
   EndOfInputError,
@@ -15,7 +15,17 @@ import {
   validateBaseUrl,
   validateProviderName
 } from "./cli-helpers.js";
-import { DEFAULT_API, fetchModelsResult, importModels, normalizeBaseUrl } from "./core.js";
+import {
+  DEFAULT_API,
+  deriveProviderBaseUrl,
+  detectProviderConflict,
+  fetchModelsResult,
+  importModels,
+  maskSecret,
+  normalizeBaseUrl,
+  readModelsConfig,
+  resolveConfigPath
+} from "./core.js";
 
 const { version: VERSION } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
@@ -28,6 +38,12 @@ main().catch((error) => {
     return;
   }
   if (error instanceof UsageError) {
+    console.error(`Error: ${error.message}`);
+    console.error("Run pimodel --help for usage.");
+    process.exitCode = 2;
+    return;
+  }
+  if (error?.code === "SETTINGS_CONFLICT") {
     console.error(`Error: ${error.message}`);
     console.error("Run pimodel --help for usage.");
     process.exitCode = 2;
@@ -74,6 +90,13 @@ async function runImport(options) {
       throw new Error("The provider returned an empty model list");
     }
 
+    await resolveSettingsConflict({
+      options,
+      provider,
+      requestedBaseUrl: baseUrl,
+      discoveredEndpoint: discovery.endpoint
+    });
+
     const selection = await chooseModels(discovery.models, options);
 
     const result = await importModels({
@@ -84,6 +107,7 @@ async function runImport(options) {
       configPath: options.configPath,
       dryRun: options.dryRun,
       replaceExisting: options.replaceExisting,
+      allowSettingsChange: options.allowSettingsChange,
       enrich: options.noEnrich ? false : undefined,
       fetchedModels: discovery.models,
       discoveredEndpoint: discovery.endpoint,
@@ -113,6 +137,12 @@ function printSummary(result) {
     `updated: ${result.updatedModels.length} | skipped: ${result.skippedModels.length}`
   );
 
+  const imageModels = result.piModels.filter((model) => model.input?.includes("image"));
+  const reasoningModels = result.piModels.filter((model) => model.reasoning);
+  if (imageModels.length > 0 || reasoningModels.length > 0) {
+    console.error(`capabilities: ${imageModels.length} image | ${reasoningModels.length} reasoning`);
+  }
+
   if (result.estimatedModels.length > 0) {
     const preview = result.estimatedModels.slice(0, 8)
       .map((item) => `  - ${item.id} (${item.missing.join(", ")})`);
@@ -137,6 +167,65 @@ function printSummary(result) {
   } else if (result.backupPath) {
     console.error(`backup: ${result.backupPath}`);
   }
+}
+
+/**
+ * `mergeProviderConfig` matches an existing provider by name before it looks
+ * at the base URL, so a duplicated name silently rebinds the stored endpoint
+ * and API key. This asks a human to confirm that rebind before any model
+ * picking happens. Scripted runs get the hard error from the core instead.
+ */
+async function resolveSettingsConflict({ options, provider, requestedBaseUrl, discoveredEndpoint }) {
+  if (options.allowSettingsChange) {
+    return;
+  }
+
+  const providerBaseUrl = discoveredEndpoint
+    ? deriveProviderBaseUrl(requestedBaseUrl, discoveredEndpoint, options.api ?? DEFAULT_API)
+    : normalizeBaseUrl(requestedBaseUrl);
+  const config = await readModelsConfig(resolveConfigPath(options.configPath));
+  const conflict = detectProviderConflict(config, {
+    provider,
+    baseUrl: providerBaseUrl,
+    baseUrlAliases: [requestedBaseUrl],
+    apiKey: options.apiKey
+  });
+
+  // A dry run previews the rebind in the summary; non-TTY runs get the error.
+  if (!conflict || options.dryRun || !isInteractive()) {
+    return;
+  }
+
+  console.error("\nThis provider name is already bound to a different endpoint:");
+  console.error(`  provider : ${conflict.providerName}`);
+  console.error(`  stored   : ${conflict.storedBaseUrl}`);
+  console.error(`  supplied : ${conflict.requestedBaseUrl}`);
+  if (conflict.apiKeyChanges) {
+    console.error(`  apiKey   : ${maskSecret(conflict.storedApiKey)} -> ${maskSecret(conflict.requestedApiKey ?? "")}`);
+  }
+  if (conflict.existingModelCount > 0) {
+    console.error(`  models   : ${conflict.existingModelCount} stored from the old endpoint will be kept`);
+  }
+
+  const answer = await confirm({
+    message: `Rebind "${conflict.providerName}" to the new endpoint?`,
+    initialValue: false
+  });
+
+  if (isCancel(answer)) {
+    cancel("Cancelled");
+    throw new CancelledError();
+  }
+
+  if (!answer) {
+    console.error(
+      `Aborted: nothing was written. Re-run with --allow-settings-change to rebind "${conflict.providerName}", ` +
+      `or with --provider ${conflict.providerName}-2 to keep both providers.`
+    );
+    throw new CancelledError();
+  }
+
+  options.allowSettingsChange = true;
 }
 
 async function resolveApiKey(options) {
@@ -295,6 +384,8 @@ Options:
   --config <path>     Alternate models.json path
   --dry-run           Print the plan and write nothing
   --replace           Overwrite metadata of models that already exist
+  --allow-settings-change
+                      Rebind an existing provider name to a different base URL
   --no-enrich         Skip per-model detail endpoints
   --help, -h          Show help
   --version, -v       Show version

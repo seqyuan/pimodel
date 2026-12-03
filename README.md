@@ -49,6 +49,7 @@ pimodel --base-url https://api.openai.com/v1 \
 | `--config <path>` | Alternate `models.json` path |
 | `--dry-run` | Print the plan and write nothing |
 | `--replace` | Overwrite metadata of models that already exist |
+| `--allow-settings-change` | Rebind an existing provider name to a different base URL |
 | `--no-enrich` | Skip per-model detail endpoints |
 
 Answers may also be piped, in prompt order:
@@ -99,13 +100,31 @@ When stdin or stdout is not a TTY (e.g. piped input), the tool falls back to a p
 
 ### Provider matching and re-import
 
-Providers are matched in this order:
+A provider's identity is its **base URL**; the name is only a label. Matching
+runs in this order:
 
 1. the provider name (case-insensitive),
 2. an existing provider with the same `baseUrl` + `apiKey`,
 3. a single existing provider with the same `baseUrl` — a warning is printed because its stored connection settings are replaced.
 
-Re-importing an existing provider **overwrites** `baseUrl` and `apiKey` with the latest values, so you can fix wrong URLs or rotate credentials. Passing `--api-key ""` removes a stored key.
+When the name matches and the base URL is the same, the stored `apiKey` is
+overwritten (or removed by passing `--api-key ""`), so credentials can be
+rotated in place.
+
+When the name matches but the base URL is **different**, the run stops with a
+`SETTINGS_CONFLICT` error instead of silently rebinding the provider:
+
+```text
+Error: provider "openai" is bound to https://api.oldvendor.example/v1, but
+http://127.0.0.1:8899/v1 was supplied; pass --allow-settings-change to rebind
+it, or pick a different --provider name to keep both
+```
+
+In an interactive terminal the same situation is a confirmation prompt that
+defaults to **No**. `--dry-run` previews the rebind as a warning and writes
+nothing. A rebind keeps the models already stored for the old endpoint (they may
+carry hand-tuned limits) and says so in the summary; `models.json.bak` still
+holds the pre-change file.
 
 New models are added; existing models are skipped unless `--replace` is given.
 
@@ -134,6 +153,32 @@ By default it writes:
 
 If `PI_CODING_AGENT_DIR` is set, it writes `${PI_CODING_AGENT_DIR}/models.json`.
 
+### Model fields
+
+Only the fields pi actually needs are written, in the format of the current
+`models.schema.json`:
+
+| Field | Source |
+|---|---|
+| `id` | the id returned by the provider |
+| `name` | the provider display name, falling back to `id` |
+| `contextWindow` | detail endpoint → list payload → estimate from the model id |
+| `maxTokens` | same chain |
+| `reasoning` | endpoint capability flags → model-id pattern |
+| `input` | endpoint modalities/vision flags → model-id pattern; written as `["text", "image"]` and only when image input is verifiable |
+
+`input` is omitted for text-only models because pi already defaults to
+`["text"]`. Image support is claimed only when the endpoint declares it or the
+model id identifies an unambiguous vision family (`-vl`, `vision`, `omni`,
+`gpt-4o`/`gpt-5`, `claude`, `gemini`, `llava`, `glm-4.5v`, …). An ambiguous id
+stays text-only, since a wrong claim makes pi attach images the endpoint rejects.
+
+Explicit `false` values from the endpoint override the id heuristics in both
+directions. `cost`, `inputLimits`, `promptCache`, `samplingParams`, `headers`,
+`compat`, `thinkingLevelMap`, and per-model `api`/`baseUrl` are left unset so pi
+applies its own defaults;
+edit `models.json` by hand if a provider needs them.
+
 ## Programmatic use
 
 ```js
@@ -153,4 +198,6 @@ const result = await importModels({
 console.log(result.configPath, result.addedModels.length, result.warnings);
 ```
 
-Other exports: `parseModelList`, `selectModels`, `mergeProviderConfig`, `readModelsConfig`, `writeModelsConfig`, `convertToPiModels`, `estimateModelParams`, `deriveProviderBaseUrl`, `getModelListEndpoints`, `fetchModelsResult`, `fetchModelDetail`, `enrichModelsWithRemoteMetadata`, `getDefaultModelsConfigPath`.
+Other exports: `parseModelList`, `selectModels`, `mergeProviderConfig`, `readModelsConfig`, `writeModelsConfig`, `convertToPiModels`, `estimateModelParams`, `deriveProviderBaseUrl`, `getModelListEndpoints`, `fetchModelsResult`, `fetchModelDetail`, `enrichModelsWithRemoteMetadata`, `getDefaultModelsConfigPath`, `extractModelLimits`, `extractModelCapabilities`, `inferModelInput`, `detectProviderConflict`, `maskSecret`, `SettingsConflictError`.
+
+`mergeProviderConfig` throws `SettingsConflictError` (`code: "SETTINGS_CONFLICT"`, details on `.detail`) when a provider name would be rebound to a different base URL without `allowSettingsChange: true`. Use `detectProviderConflict(config, options)` to check for that situation before building a plan.

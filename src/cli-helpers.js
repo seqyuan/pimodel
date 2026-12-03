@@ -34,6 +34,7 @@ const BOOLEAN_FLAGS = new Map([
   ["--all", "all"],
   ["--dry-run", "dryRun"],
   ["--replace", "replaceExisting"],
+  ["--allow-settings-change", "allowSettingsChange"],
   ["--no-enrich", "noEnrich"]
 ]);
 

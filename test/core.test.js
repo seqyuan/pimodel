@@ -6,14 +6,19 @@ import test from "node:test";
 import {
   DEFAULT_API,
   MODELS_SCHEMA_URL,
+  SettingsConflictError,
   convertToPiModels,
   deriveProviderBaseUrl,
+  detectProviderConflict,
   estimateModelParams,
+  extractModelCapabilities,
   extractModelLimits,
   fetchModelsResult,
   getDefaultModelsConfigPath,
   getModelListEndpoints,
   importModels,
+  inferModelInput,
+  maskSecret,
   mergeProviderConfig,
   parseModelList,
   readModelsConfig,
@@ -199,6 +204,221 @@ test("mergeProviderConfig replaces or skips existing models", () => {
   const replaced = mergeProviderConfig(config, { ...options, replaceExisting: true });
   assert.deepEqual(replaced.updatedModels.map((m) => m.id), ["model-a"]);
   assert.equal(replaced.config.providers.openai.models[0].contextWindow, 4096);
+});
+
+test("mergeProviderConfig refuses to rebind a provider name to a different endpoint", () => {
+  const config = { providers: { openai: provider() } };
+
+  assert.throws(
+    () => mergeProviderConfig(config, {
+      provider: "openai",
+      baseUrl: "https://api.othervendor.com/v1",
+      apiKey: "other-key",
+      api: DEFAULT_API,
+      models: [{ id: "other-model" }]
+    }),
+    (error) => {
+      assert.ok(error instanceof SettingsConflictError);
+      assert.equal(error.code, "SETTINGS_CONFLICT");
+      assert.equal(error.detail.storedBaseUrl, "https://api.example.com/v1");
+      assert.equal(error.detail.requestedBaseUrl, "https://api.othervendor.com/v1");
+      assert.match(error.message, /--allow-settings-change/);
+      return true;
+    }
+  );
+
+  assert.deepEqual(config.providers.openai, provider());
+});
+
+test("mergeProviderConfig rebinds a provider when the change is allowed", () => {
+  const config = { providers: { openai: provider() } };
+  const result = mergeProviderConfig(config, {
+    provider: "openai",
+    baseUrl: "https://api.othervendor.com/v1",
+    apiKey: "other-key",
+    api: DEFAULT_API,
+    models: [{ id: "model-b" }],
+    allowSettingsChange: true
+  });
+
+  assert.equal(result.matchedBy, "name");
+  assert.equal(result.config.providers.openai.baseUrl, "https://api.othervendor.com/v1");
+  assert.equal(result.config.providers.openai.apiKey, "other-key");
+  // Models from the old endpoint are kept, never dropped silently.
+  assert.deepEqual(result.config.providers.openai.models.map((m) => m.id), ["model-a", "model-b"]);
+  assert.equal(result.settingsConflict.storedBaseUrl, "https://api.example.com/v1");
+  assert.match(result.warnings.join(" "), /rebound provider "openai"/);
+});
+
+test("mergeProviderConfig previews a rebind during a dry run instead of throwing", () => {
+  const config = { providers: { openai: provider() } };
+  const result = mergeProviderConfig(config, {
+    provider: "openai",
+    baseUrl: "https://api.othervendor.com/v1",
+    api: DEFAULT_API,
+    models: [],
+    dryRun: true
+  });
+
+  assert.equal(result.config.providers.openai.baseUrl, "https://api.othervendor.com/v1");
+  assert.match(result.warnings.join(" "), /dry run: would rebind provider "openai"/);
+});
+
+test("mergeProviderConfig rotates credentials for the same endpoint without a warning", () => {
+  const config = { providers: { openai: provider() } };
+  const result = mergeProviderConfig(config, {
+    provider: "openai",
+    baseUrl: "https://api.example.com/v1/",
+    apiKey: "rotated-key",
+    api: DEFAULT_API,
+    models: []
+  });
+
+  assert.equal(result.matchedBy, "name");
+  assert.equal(result.settingsConflict, undefined);
+  assert.deepEqual(result.warnings, []);
+  assert.equal(result.config.providers.openai.apiKey, "rotated-key");
+});
+
+test("mergeProviderConfig treats a base url alias as the same endpoint", () => {
+  const config = { providers: { openai: provider() } };
+  const result = mergeProviderConfig(config, {
+    provider: "openai",
+    // The user pasted a full model-list URL; the alias must not look like a move.
+    baseUrl: "https://api.example.com/v1/models",
+    baseUrlAliases: ["https://api.example.com/v1"],
+    api: DEFAULT_API,
+    models: []
+  });
+
+  assert.equal(result.settingsConflict, undefined);
+  assert.deepEqual(result.warnings, []);
+});
+
+test("detectProviderConflict only reports a genuine name/endpoint mismatch", () => {
+  const config = { providers: { OpenAI: provider() } };
+
+  assert.equal(detectProviderConflict(config, { provider: "openai", baseUrl: "https://api.example.com/v1" }), undefined);
+  assert.equal(detectProviderConflict(config, { provider: "unknown", baseUrl: "https://api.othertest.com/v1" }), undefined);
+  assert.equal(detectProviderConflict({ providers: {} }, { provider: "openai", baseUrl: "https://x.test" }), undefined);
+
+  const conflict = detectProviderConflict(config, {
+    provider: "openai",
+    baseUrl: "https://api.othervendor.com/v1",
+    apiKey: "sk-rotated-key"
+  });
+
+  assert.equal(conflict.providerName, "OpenAI", "case-insensitive name match");
+  assert.equal(conflict.storedBaseUrl, "https://api.example.com/v1");
+  assert.equal(conflict.requestedBaseUrl, "https://api.othervendor.com/v1");
+  assert.equal(conflict.apiKeyChanges, true);
+  assert.equal(conflict.existingModelCount, 1);
+});
+
+test("maskSecret keeps a key recognizable without leaking it", () => {
+  assert.equal(maskSecret(""), "(none)");
+  assert.equal(maskSecret(undefined), "(none)");
+  assert.equal(maskSecret("short"), "***");
+  assert.equal(maskSecret("sk-OLDKEY"), "***");
+  assert.equal(maskSecret("sk-abcdefghijklmnop"), "sk-a...op");
+});
+
+test("importModels refuses to rebind and leaves the config untouched", async () => {
+  const configPath = await tempConfigPath();
+  await writeModelsConfig(configPath, {
+    providers: { openai: { baseUrl: "https://api.example.com/v1", api: DEFAULT_API, apiKey: "key-1", models: [] } }
+  });
+  const before = await readFile(configPath, "utf8");
+
+  await assert.rejects(
+    () => importModels({
+      provider: "openai",
+      baseUrl: "https://api.othervendor.com/v1",
+      apiKey: "other-key",
+      configPath,
+      enrich: false,
+      fetchedModels: [{ id: "other-model" }],
+      discoveredEndpoint: "https://api.othervendor.com/v1/models"
+    }),
+    (error) => error instanceof SettingsConflictError
+  );
+
+  assert.equal(await readFile(configPath, "utf8"), before);
+  await assert.rejects(() => readFile(`${configPath}.bak`, "utf8"));
+});
+
+test("extractModelCapabilities reads modalities from every supported shape", () => {
+  assert.deepEqual(
+    extractModelCapabilities({ architecture: { input_modalities: ["text", "image"] } }),
+    { input: ["text", "image"] }
+  );
+  assert.deepEqual(
+    extractModelCapabilities({ modalities: { input: ["text", "image"], output: ["text"] } }),
+    { input: ["text", "image"] }
+  );
+  assert.deepEqual(extractModelCapabilities({ capabilities: { vision: true } }), { input: ["text", "image"] });
+  assert.deepEqual(extractModelCapabilities({ supports_vision: "true" }), { input: ["text", "image"] });
+  // An explicit text-only answer must win over the model-id heuristic.
+  assert.deepEqual(extractModelCapabilities({ input_modalities: ["text"] }), { input: ["text"] });
+  assert.deepEqual(extractModelCapabilities({ capabilities: { vision: false } }), { input: ["text"] });
+});
+
+test("extractModelCapabilities reads reasoning without mistaking objects for flags", () => {
+  assert.deepEqual(extractModelCapabilities({ capabilities: { reasoning: true } }), { reasoning: true });
+  assert.deepEqual(extractModelCapabilities({ supports_thinking: "false" }), { reasoning: false });
+  assert.deepEqual(extractModelCapabilities({ reasoning: { effort: "high" } }), {});
+  assert.deepEqual(extractModelCapabilities({ usage: { reasoning: true } }), {});
+});
+
+test("inferModelInput only claims image support when it is verifiable", () => {
+  assert.deepEqual(inferModelInput({ id: "qwen2.5-vl-72b" }), ["text", "image"]);
+  assert.deepEqual(inferModelInput({ id: "gpt-5.3-codex" }), ["text", "image"]);
+  assert.deepEqual(inferModelInput({ id: "claude-sonnet-4.5" }), ["text", "image"]);
+  assert.deepEqual(inferModelInput({ id: "glm-4.5v" }), ["text", "image"]);
+  // Ambiguous ids stay text-only: pi's own default.
+  assert.equal(inferModelInput({ id: "mimo-v2.5-pro" }), undefined);
+  assert.equal(inferModelInput({ id: "text-embedding-3-large" }), undefined);
+  // Endpoint metadata beats the id heuristic in both directions.
+  assert.deepEqual(inferModelInput({ id: "gpt-4o", input: ["text"] }), ["text"]);
+  assert.deepEqual(inferModelInput({ id: "mystery-model", input: ["text", "image"] }), ["text", "image"]);
+});
+
+test("convertToPiModels writes input only for image-capable models", () => {
+  const [vision, textOnly, unknown] = convertToPiModels([
+    { id: "qwen2.5-vl-72b" },
+    { id: "gpt-4o", input: ["text"] },
+    { id: "mimo-v2.5-pro" }
+  ]);
+
+  assert.deepEqual(vision.input, ["text", "image"]);
+  assert.equal("input" in textOnly, false, "pi already defaults to [text]");
+  assert.equal("input" in unknown, false);
+});
+
+test("convertToPiModels lets endpoint metadata override the reasoning heuristic", () => {
+  const [declared, explicitFalse, heuristic] = convertToPiModels([
+    { id: "mystery-model", reasoning: true },
+    { id: "claude-sonnet-4-thinking", reasoning: false },
+    { id: "deepseek-r1" }
+  ]);
+
+  assert.equal(declared.reasoning, true);
+  assert.equal("reasoning" in explicitFalse, false);
+  assert.equal(heuristic.reasoning, true);
+});
+
+test("parseModelList carries capabilities into the imported models", () => {
+  const models = parseModelList({
+    data: [
+      { id: "vision-proxy", architecture: { input_modalities: ["text", "image"] } },
+      { id: "plain-proxy" }
+    ]
+  });
+
+  assert.deepEqual(models[0].input, ["text", "image"]);
+  assert.equal(models[1].input, undefined);
+  assert.equal(convertToPiModels(models)[0].input.includes("image"), true);
+  assert.equal("input" in convertToPiModels(models)[1], false);
 });
 
 test("readModelsConfig keeps unrelated top-level keys", async () => {

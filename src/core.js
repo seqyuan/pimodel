@@ -71,6 +71,56 @@ const LIMIT_SEARCH_SKIP_KEYS = new Set([
   "samplingparams"
 ]);
 
+// Modalities and capabilities are reported under different names by different
+// gateways. Only the text/image enum that pi accepts is derived from them;
+// audio and video support have no representation in models.json.
+const INPUT_MODALITY_KEYS = [
+  "input_modalities",
+  "inputModalities",
+  "modalities",
+  "supported_input_modalities",
+  "input_types",
+  "inputTypes"
+];
+
+const VISION_FLAG_KEYS = [
+  "supports_vision",
+  "supportsVision",
+  "vision",
+  "supports_image_input",
+  "supportsImageInput",
+  "image_input",
+  "imageInput",
+  "multimodal",
+  "supports_multimodal"
+];
+
+const REASONING_FLAG_KEYS = [
+  "reasoning",
+  "supports_reasoning",
+  "supportsReasoning",
+  "reasoning_support",
+  "supports_thinking",
+  "supportsThinking",
+  "thinking"
+];
+
+// Model-id fallbacks for endpoints that advertise neither modalities nor
+// capabilities. Kept to families that are unambiguously image-capable, because
+// claiming image input for a text-only model makes pi attach images the
+// endpoint then rejects.
+const VISION_MODEL_PATTERNS = [
+  /(^|[-_/])vl([-_]|$)/,
+  /(^|[-_/])vision([-_]|$)/,
+  /(^|[-_/])omni([-_]|$)/,
+  /^gpt-4o|^gpt-4\.1|^gpt-4-turbo|^gpt-4\.5|^gpt-5/,
+  /^o[1-9]([-_]|$)/,
+  /claude/,
+  /gemini/,
+  /llava|pixtral|internvl|minicpm-v|molmo/,
+  /glm-4\.?[05]?v|qwen[0-9.]*-vl/
+];
+
 const MAX_LIMIT_SEARCH_DEPTH = 4;
 
 export function resolveConfigPath(configPath) {
@@ -224,7 +274,8 @@ function normalizeModelEntry(item) {
     id,
     name: getStringField(item, ["name"]) ?? id,
     ownedBy: getStringField(item, ["owned_by", "ownedBy"]) ?? "unknown",
-    ...extractModelLimits(item)
+    ...extractModelLimits(item),
+    ...extractModelCapabilities(item)
   };
 }
 
@@ -294,6 +345,9 @@ export async function enrichModelsWithRemoteMetadata(baseUrl, apiKey, models, lo
       const limits = extractModelLimits(detail);
       model.contextWindow ??= limits.contextWindow;
       model.maxTokens ??= limits.maxTokens;
+      const capabilities = extractModelCapabilities(detail);
+      model.input ??= capabilities.input;
+      model.reasoning ??= capabilities.reasoning;
     }
   };
 
@@ -365,7 +419,13 @@ export function convertToPiModels(models, includeProviderPrefix = false, provide
       maxTokens: model.maxTokens ?? fallback.maxTokens
     };
 
-    if (fallback.reasoning) {
+    const input = inferModelInput(model);
+    // pi defaults to ["text"], so only image support needs to be written.
+    if (input?.includes("image")) {
+      piModel.input = ["text", "image"];
+    }
+
+    if (model.reasoning ?? fallback.reasoning) {
       piModel.reasoning = true;
     }
 
@@ -412,7 +472,9 @@ export async function importModels(options = {}, log = () => {}) {
     apiKey: options.apiKey,
     api,
     models: piModels,
-    replaceExisting: options.replaceExisting
+    replaceExisting: options.replaceExisting,
+    allowSettingsChange: options.allowSettingsChange,
+    dryRun: options.dryRun
   });
 
   const nextConfig = update.config.$schema
@@ -438,6 +500,7 @@ export async function importModels(options = {}, log = () => {}) {
     addedModels: update.addedModels,
     updatedModels: update.updatedModels,
     skippedModels: update.skippedModels,
+    settingsConflict: update.settingsConflict,
     warnings: update.warnings,
     createdProvider: update.createdProvider,
     backupPath,
@@ -525,6 +588,93 @@ export async function writeModelsConfig(configPath, config) {
   return { backupPath: backupCreated ? backupPath : undefined };
 }
 
+/**
+ * A provider's identity is its base URL; its name is only a label. Matching by
+ * name must never silently rebind an existing provider to a different
+ * endpoint, because a duplicated name is far more often a second vendor than a
+ * corrected URL, and the write also replaces the stored API key.
+ */
+export class SettingsConflictError extends Error {
+  constructor(conflict) {
+    super(
+      `provider "${conflict.providerName}" is bound to ${conflict.storedBaseUrl}, ` +
+      `but ${conflict.requestedBaseUrl} was supplied; ` +
+      "pass --allow-settings-change to rebind it, or pick a different --provider name to keep both"
+    );
+    this.name = "SettingsConflictError";
+    this.code = "SETTINGS_CONFLICT";
+    this.detail = conflict;
+  }
+}
+
+/** Shows enough of a secret to recognize it without leaking it into logs. */
+export function maskSecret(value) {
+  const text = String(value ?? "");
+  if (!text) {
+    return "(none)";
+  }
+  if (text.length < 10) {
+    return "***";
+  }
+  return `${text.slice(0, 4)}...${text.slice(-2)}`;
+}
+
+function describeSettingsConflict(providerName, existingProvider, options = {}) {
+  if (!isRecord(existingProvider)) {
+    return undefined;
+  }
+
+  const requestedBaseUrl = normalizeBaseUrl(options.baseUrl);
+  if (!requestedBaseUrl) {
+    return undefined;
+  }
+
+  const knownBaseUrls = unique([
+    requestedBaseUrl,
+    ...(options.baseUrlAliases ?? []).map(normalizeBaseUrl)
+  ].filter(Boolean));
+  const storedBaseUrl = normalizeBaseUrl(existingProvider.baseUrl);
+
+  // A provider with no stored base URL carries no identity to contradict.
+  if (!storedBaseUrl || knownBaseUrls.includes(storedBaseUrl)) {
+    return undefined;
+  }
+
+  const apiKeyProvided = options.apiKey !== undefined && options.apiKey !== null;
+  const requestedApiKey = apiKeyProvided ? String(options.apiKey).trim() : undefined;
+  const storedApiKey = String(existingProvider.apiKey ?? "");
+
+  return {
+    providerName,
+    storedBaseUrl,
+    requestedBaseUrl,
+    storedApiKey,
+    requestedApiKey,
+    apiKeyChanges: apiKeyProvided && (requestedApiKey ?? "") !== storedApiKey,
+    existingModelCount: Array.isArray(existingProvider.models) ? existingProvider.models.length : 0
+  };
+}
+
+/**
+ * Pre-flight check shared by the CLI and by `mergeProviderConfig`.
+ * Returns `undefined` unless an existing provider name is already bound to a
+ * different endpoint.
+ */
+export function detectProviderConflict(config, options = {}) {
+  const requested = String(options.provider ?? "").trim();
+  if (!requested) {
+    return undefined;
+  }
+
+  const providers = isRecord(config?.providers) ? config.providers : {};
+  const existingName = Object.keys(providers).find((name) => name.toLowerCase() === requested.toLowerCase());
+  if (!existingName) {
+    return undefined;
+  }
+
+  return describeSettingsConflict(existingName, providers[existingName], options);
+}
+
 export function mergeProviderConfig(config, options) {
   const providers = { ...(config.providers ?? {}) };
   const baseUrl = normalizeBaseUrl(options.baseUrl);
@@ -535,6 +685,7 @@ export function mergeProviderConfig(config, options) {
 
   let providerName = options.provider;
   let matchedBy = "new";
+  let settingsConflict;
 
   if (isRecord(providers[providerName])) {
     matchedBy = "name";
@@ -544,6 +695,28 @@ export function mergeProviderConfig(config, options) {
       providerName = caseInsensitive;
       matchedBy = "name";
     }
+  }
+
+  if (matchedBy === "name") {
+    settingsConflict = describeSettingsConflict(providerName, providers[providerName], {
+      baseUrl,
+      baseUrlAliases: options.baseUrlAliases,
+      apiKey: options.apiKey
+    });
+
+    if (settingsConflict) {
+      // A dry run only previews the rebind; a real run needs explicit consent.
+      if (!options.allowSettingsChange && options.dryRun !== true) {
+        throw new SettingsConflictError(settingsConflict);
+      }
+      warnings.push(
+        options.dryRun === true
+          ? `dry run: would rebind provider "${providerName}" from ${settingsConflict.storedBaseUrl} to ${settingsConflict.requestedBaseUrl}`
+          : `rebound provider "${providerName}": ${settingsConflict.storedBaseUrl} -> ${settingsConflict.requestedBaseUrl}; ` +
+            `${settingsConflict.existingModelCount} model(s) from the old endpoint were kept`
+      );
+    }
+    // Same endpoint with a new key is a routine credential rotation: no prompt.
   }
 
   if (matchedBy === "new") {
@@ -585,6 +758,7 @@ export function mergeProviderConfig(config, options) {
       config: { ...config, providers },
       providerName,
       matchedBy,
+      settingsConflict,
       addedModels: options.models,
       updatedModels: [],
       skippedModels: [],
@@ -640,6 +814,7 @@ export function mergeProviderConfig(config, options) {
     config: { ...config, providers },
     providerName,
     matchedBy,
+    settingsConflict,
     addedModels,
     updatedModels,
     skippedModels,
@@ -660,6 +835,47 @@ export function extractModelLimits(modelData) {
     ...(contextWindow !== undefined ? { contextWindow } : {}),
     ...(maxTokens !== undefined ? { maxTokens } : {})
   };
+}
+
+/**
+ * Reads image-input and reasoning support from whatever shape the endpoint uses.
+ * Returns only the keys that were actually present, so an explicit `false` still
+ * overrides the model-id heuristics downstream.
+ */
+export function extractModelCapabilities(modelData) {
+  if (!isRecord(modelData) && !Array.isArray(modelData)) {
+    return {};
+  }
+
+  const modalities = findStringListField(modelData, INPUT_MODALITY_KEYS);
+  const visionFlag = findBooleanField(modelData, VISION_FLAG_KEYS);
+  const reasoning = findBooleanField(modelData, REASONING_FLAG_KEYS);
+
+  let input;
+  if (modalities) {
+    input = modalities.includes("image") ? ["text", "image"] : ["text"];
+  } else if (visionFlag !== undefined) {
+    input = visionFlag ? ["text", "image"] : ["text"];
+  }
+
+  return {
+    ...(input ? { input } : {}),
+    ...(reasoning !== undefined ? { reasoning } : {})
+  };
+}
+
+/**
+ * Resolves the `input` array pi will store. Endpoint metadata wins; otherwise a
+ * high-precision model-id fallback decides. An unknown model stays text-only,
+ * matching pi's own default.
+ */
+export function inferModelInput(model) {
+  if (model?.input) {
+    return model.input;
+  }
+
+  const lower = String(model?.id ?? "").toLowerCase();
+  return VISION_MODEL_PATTERNS.some((pattern) => pattern.test(lower)) ? ["text", "image"] : undefined;
 }
 
 export function estimateModelParams(modelId) {
@@ -733,6 +949,134 @@ function findNumericField(data, keys, depth = 0) {
     }
   }
 
+  return undefined;
+}
+
+function findStringListField(data, keys, depth = 0) {
+  if (depth > MAX_LIMIT_SEARCH_DEPTH) {
+    return undefined;
+  }
+
+  if (Array.isArray(data)) {
+    // A bare array only counts when it looks like a modality list.
+    const values = data.filter((item) => typeof item === "string").map((item) => item.trim().toLowerCase());
+    if (values.length === data.length && values.some((value) => value === "text" || value === "image")) {
+      return values;
+    }
+    for (const item of data) {
+      const found = findStringListField(item, keys, depth);
+      if (found !== undefined) {
+        return found;
+      }
+    }
+    return undefined;
+  }
+
+  if (!isRecord(data)) {
+    return undefined;
+  }
+
+  for (const expectedKey of keys) {
+    for (const [actualKey, value] of Object.entries(data)) {
+      if (!keyMatches(actualKey, expectedKey)) {
+        continue;
+      }
+      const found = toModalityList(value);
+      if (found) {
+        return found;
+      }
+    }
+  }
+
+  for (const [key, value] of Object.entries(data)) {
+    if (LIMIT_SEARCH_SKIP_KEYS.has(normalizeKey(key))) {
+      continue;
+    }
+    const found = findStringListField(value, keys, depth + 1);
+    if (found !== undefined) {
+      return found;
+    }
+  }
+
+  return undefined;
+}
+
+/**
+ * Accepts `["text","image"]` as well as the OpenRouter shape
+ * `modalities: { input: [...], output: [...] }`.
+ */
+function toModalityList(value) {
+  if (typeof value === "string") {
+    const single = value.trim().toLowerCase();
+    return single ? [single] : undefined;
+  }
+  if (Array.isArray(value)) {
+    const list = value.filter((item) => typeof item === "string").map((item) => item.trim().toLowerCase());
+    return list.length > 0 ? list : undefined;
+  }
+  if (isRecord(value)) {
+    return toModalityList(value.input ?? value.inputs ?? value.supported);
+  }
+  return undefined;
+}
+
+function findBooleanField(data, keys, depth = 0) {
+  if (depth > MAX_LIMIT_SEARCH_DEPTH) {
+    return undefined;
+  }
+
+  if (Array.isArray(data)) {
+    for (const item of data) {
+      const found = findBooleanField(item, keys, depth);
+      if (found !== undefined) {
+        return found;
+      }
+    }
+    return undefined;
+  }
+
+  if (!isRecord(data)) {
+    return undefined;
+  }
+
+  for (const expectedKey of keys) {
+    for (const [actualKey, value] of Object.entries(data)) {
+      if (!keyMatches(actualKey, expectedKey)) {
+        continue;
+      }
+      const parsed = toBoolean(value);
+      if (parsed !== undefined) {
+        return parsed;
+      }
+    }
+  }
+
+  for (const [key, value] of Object.entries(data)) {
+    if (LIMIT_SEARCH_SKIP_KEYS.has(normalizeKey(key))) {
+      continue;
+    }
+    const found = findBooleanField(value, keys, depth + 1);
+    if (found !== undefined) {
+      return found;
+    }
+  }
+
+  return undefined;
+}
+
+function toBoolean(value) {
+  if (typeof value === "boolean") {
+    return value;
+  }
+  if (typeof value === "string") {
+    const text = value.trim().toLowerCase();
+    if (text === "true") {
+      return true;
+    }
+    if (text === "false") {
+      return false;
+    }
+  }
   return undefined;
 }
 
