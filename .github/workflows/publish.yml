@@ -12,6 +12,8 @@ jobs:
     environment: npm-publish
     permissions:
       contents: read
+      # Required for `npm publish --provenance` (signed build attestation).
+      id-token: write
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -61,7 +63,10 @@ jobs:
             exit 1
           fi
 
+      - name: Test
+        run: npm test
+
       - name: Publish To npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --access public
+        run: npm publish --access public --provenance

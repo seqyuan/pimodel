@@ -1,12 +1,13 @@
 {
   "name": "@seqyuan/pimodel",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "Import OpenAI-compatible model providers into PI models.json",
   "type": "module",
   "bin": {
-    "pimodel": "./pimpo.mjs"
+    "pimodel": "./bin/pimodel.mjs"
   },
   "files": [
+    "bin/",
     "pimpo.mjs",
     "src/",
     "README.md",
@@ -18,7 +19,11 @@
     "./package.json": "./package.json"
   },
   "engines": {
-    "node": ">=22.19.0"
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test",
+    "prepublishOnly": "npm test"
   },
   "keywords": [
     "pi",
@@ -30,5 +35,14 @@
   "dependencies": {
     "@clack/prompts": "^1.4.0"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "author": "seqyuan",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/seqyuan/pimodel.git"
+  },
+  "homepage": "https://github.com/seqyuan/pimodel#readme",
+  "bugs": {
+    "url": "https://github.com/seqyuan/pimodel/issues"
+  }
 }
