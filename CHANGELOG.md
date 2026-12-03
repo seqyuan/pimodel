@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.3.0 — 2026-12-04
+
+- **Behavior change:** a provider name is no longer silently rebound to a different base URL. `mergeProviderConfig` throws `SettingsConflictError` (`code: "SETTINGS_CONFLICT"`) when the supplied base URL differs from the stored one, leaving `models.json` untouched.
+- Added `--allow-settings-change` to opt into the rebind, and an interactive confirmation (default **No**) for the same situation in a terminal. Non-interactive runs exit with code `2` and an actionable message.
+- `--dry-run` previews a rebind as a warning instead of throwing.
+- A rebind reports how many models from the old endpoint were kept, so orphaned model IDs are never silently carried over.
+- Added `detectProviderConflict`, `maskSecret`, and `SettingsConflictError` exports so callers can pre-flight the check.
+- Same endpoint with a rotated key still updates silently; a base URL alias (`…/v1/models` vs `…/v1`) is not mistaken for a move.
+- **New:** imported models now carry `input: ["text", "image"]` when image support is verifiable, from the endpoint's modality or vision fields or, failing that, from an unambiguous model id (`-vl`, `vision`, `omni`, `claude`, `gemini`, `gpt-4o`/`gpt-5`, …). Vision models imported before this change were unusable for image attachments because pi defaulted them to `["text"]`.
+- **New:** `reasoning` now also comes from endpoint capability flags, and an explicit `false` overrides the model-id heuristic instead of being ignored.
+- Added `extractModelCapabilities` and `inferModelInput` exports, and a `capabilities: N image | M reasoning` line in the summary.
+- Verified against `models.schema.json` from pi 1.7.0 and 1.8.0: 16 model fields, only `id` required; generated configs validate with zero errors.
+
 ## v0.2.6 — 2026-12-04
 
 - Added `node:test` coverage for the CLI layer: argument parsing, model selection, input validation, and the buffered stdin reader (`src/cli-helpers.js`).
