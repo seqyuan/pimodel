@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.6 — 2026-12-04
+
+- Added `node:test` coverage for the CLI layer: argument parsing, model selection, input validation, and the buffered stdin reader (`src/cli-helpers.js`).
+- Extracted the pure CLI helpers out of `src/cli.js` into `src/cli-helpers.js` and made the line reader injectable so the piped-stdin fix is regression-tested.
+- Removed the leftover `pimpo.mjs` shim and the stray `report-cover.jpg` asset from the package.
+
 ## v0.2.5 — 2026-12-03
 
 - Fixed piped stdin: `printf 'url\nkey\nname\nall\n' | pimodel` no longer hangs after the first prompt (buffered lines are queued instead of dropped).

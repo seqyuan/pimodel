@@ -1,48 +1,23 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
-import { createInterface } from "node:readline";
 import { stdin as input, stdout as output } from "node:process";
 import { cancel, isCancel, multiselect, password, select, text } from "@clack/prompts";
+import {
+  CancelledError,
+  EndOfInputError,
+  UsageError,
+  createLineFeed,
+  formatModelDescription,
+  parseArgs,
+  parseModelSelection,
+  printModelTable,
+  validateAnswer,
+  validateBaseUrl,
+  validateProviderName
+} from "./cli-helpers.js";
 import { DEFAULT_API, fetchModelsResult, importModels, normalizeBaseUrl } from "./core.js";
 
 const { version: VERSION } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-
-const VALUE_FLAGS = new Map([
-  ["--base-url", "baseUrl"],
-  ["--api-key", "apiKey"],
-  ["--provider", "provider"],
-  ["--api", "api"],
-  ["--models", "models"],
-  ["--config", "configPath"]
-]);
-
-const BOOLEAN_FLAGS = new Map([
-  ["--all", "all"],
-  ["--dry-run", "dryRun"],
-  ["--replace", "replaceExisting"],
-  ["--no-enrich", "noEnrich"]
-]);
-
-class UsageError extends Error {
-  constructor(message) {
-    super(message);
-    this.name = "UsageError";
-  }
-}
-
-class CancelledError extends Error {
-  constructor(message = "Cancelled") {
-    super(message);
-    this.name = "CancelledError";
-  }
-}
-
-class EndOfInputError extends Error {
-  constructor(message) {
-    super(message);
-    this.name = "EndOfInputError";
-  }
-}
 
 let lineFeed;
 
@@ -76,49 +51,6 @@ async function main() {
   }
 
   await runImport(options);
-}
-
-function parseArgs(argv) {
-  const options = {};
-
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index];
-
-    if (arg === "--help" || arg === "-h") {
-      options.help = true;
-      continue;
-    }
-    if (arg === "--version" || arg === "-v") {
-      options.version = true;
-      continue;
-    }
-
-    const booleanKey = BOOLEAN_FLAGS.get(arg);
-    if (booleanKey) {
-      options[booleanKey] = true;
-      continue;
-    }
-
-    const separator = arg.startsWith("--") ? arg.indexOf("=") : -1;
-    const flag = separator === -1 ? arg : arg.slice(0, separator);
-    const valueKey = VALUE_FLAGS.get(flag);
-    if (valueKey) {
-      let value = arg.slice(separator + 1);
-      if (separator === -1) {
-        index += 1;
-        value = argv[index];
-      }
-      if (value === undefined) {
-        throw new UsageError(`${flag} requires a value`);
-      }
-      options[valueKey] = value;
-      continue;
-    }
-
-    throw new UsageError(`Unknown option: ${arg}`);
-  }
-
-  return options;
 }
 
 async function runImport(options) {
@@ -240,39 +172,6 @@ async function chooseModels(models, options) {
   return await pickModelsInteractive(models);
 }
 
-function parseModelSelection(value) {
-  const parts = String(value).split(/[,\s]+/).map((part) => part.trim()).filter(Boolean);
-  if (parts.length === 0 || parts.some((part) => part.toLowerCase() === "all")) {
-    return { allModels: true };
-  }
-
-  const modelIndexes = [];
-  const modelIds = [];
-
-  for (const part of parts) {
-    const range = /^(\d+)-(\d+)$/.exec(part);
-    if (range) {
-      const start = Number.parseInt(range[1], 10);
-      const end = Number.parseInt(range[2], 10);
-      if (start > end) {
-        throw new UsageError(`Invalid model range: ${part}`);
-      }
-      for (let index = start; index <= end; index += 1) {
-        modelIndexes.push(index);
-      }
-      continue;
-    }
-
-    if (/^\d+$/.test(part)) {
-      modelIndexes.push(Number.parseInt(part, 10));
-    } else {
-      modelIds.push(part);
-    }
-  }
-
-  return { modelIndexes, modelIds };
-}
-
 async function pickModelsInteractive(models) {
   const indexWidth = String(models.length).length;
   const mode = await select({
@@ -311,25 +210,6 @@ async function pickModelsInteractive(models) {
   return { modelIds: selectedIds };
 }
 
-function printModelTable(models) {
-  console.error(`\nAvailable models (${models.length}):`);
-  for (const [index, model] of models.entries()) {
-    const description = formatModelDescription(model);
-    console.error(`${String(index + 1).padStart(3, " ")}. ${model.id}${description ? ` - ${description}` : ""}`);
-  }
-  console.error("");
-}
-
-function formatModelDescription(model) {
-  const parts = [
-    model.ownedBy || undefined,
-    model.contextWindow ? `ctx=${model.contextWindow}` : undefined,
-    model.maxTokens ? `out=${model.maxTokens}` : undefined
-  ].filter(Boolean);
-
-  return parts.join(" | ");
-}
-
 function getModelPageSize() {
   const rows = output.rows ?? 24;
   return Math.max(7, Math.min(18, rows - 8));
@@ -339,70 +219,22 @@ function isInteractive() {
   return Boolean(input.isTTY && output.isTTY);
 }
 
-/**
- * Buffered line reader for non-TTY stdin.
- *
- * A `question()`-per-prompt readline (or one readline per prompt) loses the
- * lines that were already buffered when stdin is a pipe, so
- * `printf 'url\nkey\nname\nall\n' | pimodel` used to hang on the second prompt.
- * Reading every line into a queue fixes that.
- */
 function getLineFeed() {
   if (lineFeed) {
     return lineFeed;
   }
 
-  const queue = [];
-  let waiter;
-  let closed = false;
-  const eofMessage = "stdin closed before every prompt was answered; pass --base-url, --provider, and --api-key to skip prompts";
-  const rl = createInterface({ input, terminal: false });
-
-  rl.on("line", (line) => {
-    if (waiter) {
-      const pending = waiter;
-      waiter = undefined;
-      pending.resolve(line);
-      return;
-    }
-    queue.push(line);
+  lineFeed = createLineFeed(input, {
+    eofMessage: "stdin closed before every prompt was answered; pass --base-url, --provider, and --api-key to skip prompts",
+    onPrompt: (promptText) => process.stderr.write(promptText)
   });
-
-  rl.on("close", () => {
-    closed = true;
-    if (waiter) {
-      const pending = waiter;
-      waiter = undefined;
-      pending.reject(new EndOfInputError(eofMessage));
-    }
-  });
-
-  lineFeed = {
-    next(promptText) {
-      if (promptText) {
-        process.stderr.write(promptText);
-      }
-      if (queue.length > 0) {
-        return Promise.resolve(queue.shift());
-      }
-      if (closed) {
-        return Promise.reject(new EndOfInputError(eofMessage));
-      }
-      return new Promise((resolve, reject) => {
-        waiter = { resolve, reject };
-      });
-    },
-    close() {
-      rl.close();
-      lineFeed = undefined;
-    }
-  };
 
   return lineFeed;
 }
 
 function closePrompts() {
   lineFeed?.close();
+  lineFeed = undefined;
 }
 
 async function askText({ message, placeholder, defaultValue, validate, secret = false, allowEmpty = false }) {
@@ -443,33 +275,6 @@ async function askText({ message, placeholder, defaultValue, validate, secret = 
     }
     console.error(problem);
   }
-}
-
-function validateAnswer(value, { message, validate, allowEmpty }) {
-  const trimmed = String(value ?? "").trim();
-  if (!trimmed && !allowEmpty) {
-    return `${message} is required`;
-  }
-  return validate?.(trimmed);
-}
-
-function validateBaseUrl(value) {
-  try {
-    const url = new URL(value);
-    if (url.protocol !== "http:" && url.protocol !== "https:") {
-      return "Base URL must start with http:// or https://";
-    }
-  } catch {
-    return "Enter a valid URL, e.g. https://api.openai.com/v1";
-  }
-  return undefined;
-}
-
-function validateProviderName(value) {
-  if (!/^[A-Za-z0-9._-]+$/.test(value)) {
-    return "Provider name may only contain letters, digits, dots, dashes, and underscores";
-  }
-  return undefined;
 }
 
 function printHelp() {
