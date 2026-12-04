@@ -1,6 +1,6 @@
 {
   "name": "@seqyuan/pimodel",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Import OpenAI-compatible model providers into PI models.json",
   "type": "module",
   "bin": {

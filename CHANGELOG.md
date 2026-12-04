@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.4.1 — 2026-12-04
+
+- Fixed the preset helpers being unreachable for programmatic use: `PROVIDER_PRESETS`, `resolvePreset`, `listPresets` and `presetNames` are now re-exported from the package entry point. `exports` in `package.json` only exposes `.`, so `@seqyuan/pimodel/src/presets.js` could not be imported. The CLI was unaffected.
+
 ## v0.4.0 — 2026-12-04
 
 - **New:** provider presets. `pimodel --preset deepseek --api-key …` and `pimodel --preset bailian --api-key …` fill in the base URL, API and provider name, so the key is the only thing to type. The interactive flow now starts with a provider picker.
