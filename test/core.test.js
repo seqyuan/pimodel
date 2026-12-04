@@ -587,18 +587,46 @@ test("writeModelsConfig creates missing directories", async () => {
 });
 
 test("presets expose known providers and report unknown names", () => {
-  assert.deepEqual(presetNames().sort(), ["bailian", "bailian-intl", "deepseek"]);
+  assert.deepEqual(presetNames().sort(), ["bailian", "bailian-dashscope", "bailian-intl", "deepseek"]);
   assert.equal(resolvePreset("DeepSeek").id, "deepseek");
   assert.equal(resolvePreset("deepseek").builtIn, true);
   assert.equal(resolvePreset("bailian").builtIn, false);
-  assert.equal(resolvePreset("bailian").baseUrl, "https://dashscope.aliyuncs.com/compatible-mode/v1");
+  assert.equal(
+    resolvePreset("bailian").baseUrl,
+    "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+  );
+  assert.equal(resolvePreset("bailian-dashscope").baseUrl, "https://dashscope.aliyuncs.com/compatible-mode/v1");
   assert.equal(resolvePreset("bailian-intl").baseUrl, "https://dashscope-intl.aliyuncs.com/compatible-mode/v1");
-  assert.deepEqual(resolvePreset("bailian").compat, { thinkingFormat: "qwen" });
-  assert.match(resolvePreset("bailian").authHint, /region-bound/);
-  assert.match(resolvePreset("bailian-intl").authHint, /region-bound/);
+  for (const name of ["bailian", "bailian-dashscope", "bailian-intl"]) {
+    assert.deepEqual(resolvePreset(name).compat, { thinkingFormat: "qwen" });
+    assert.match(resolvePreset(name).authHint, /--preset bailian/);
+  }
   assert.equal(resolvePreset("nope"), undefined);
   assert.equal(resolvePreset(""), undefined);
-  assert.equal(listPresets().length, 3);
+  assert.equal(listPresets().length, 4);
+});
+
+test("preset base URLs are usable once pi appends /chat/completions", () => {
+  // The compatible-mode gateways need the /v1 segment; DeepSeek accepts the
+  // bare host and pi's own catalog stores it that way.
+  for (const preset of listPresets()) {
+    if (preset.builtIn) {
+      continue;
+    }
+    assert.match(preset.baseUrl, /\/v1$/, preset.id);
+  }
+  assert.equal(resolvePreset("deepseek").baseUrl, "https://api.deepseek.com");
+});
+
+test("a preset baseUrl without /v1 still stores the /v1 form after discovery", () => {
+  // Mirrors what happens when someone pastes .../compatible-mode by hand.
+  assert.equal(
+    deriveProviderBaseUrl(
+      "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode",
+      "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/models"
+    ),
+    "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+  );
 });
 
 async function writeCatalog(directory, catalog) {
@@ -809,8 +837,8 @@ test("importModels drops a model compat that is identical to the provider compat
 
 test("preset helpers are reachable from the package entry point", async () => {
   const core = await import("../src/core.js");
-  assert.deepEqual(core.presetNames().sort(), ["bailian", "bailian-intl", "deepseek"]);
+  assert.deepEqual(core.presetNames().sort(), ["bailian", "bailian-dashscope", "bailian-intl", "deepseek"]);
   assert.equal(core.resolvePreset("deepseek").builtIn, true);
-  assert.equal(core.PROVIDER_PRESETS.bailian.baseUrl, "https://dashscope.aliyuncs.com/compatible-mode/v1");
-  assert.equal(core.listPresets().length, 3);
+  assert.equal(core.PROVIDER_PRESETS["bailian-dashscope"].baseUrl, "https://dashscope.aliyuncs.com/compatible-mode/v1");
+  assert.equal(core.listPresets().length, 4);
 });
