@@ -115,7 +115,17 @@ async function runImport(options) {
     }
 
     console.error("\nFetching models...");
-    const discovery = await fetchModelsResult(baseUrl, apiKey, (message) => console.error(`- ${message}`));
+    let discovery;
+    try {
+      discovery = await fetchModelsResult(baseUrl, apiKey, (message) => console.error(`- ${message}`));
+    } catch (error) {
+      // A region-bound provider rejects the wrong region's key with a bare 401,
+      // so name the likely fix instead of leaving the user to guess.
+      if (preset?.authHint && /Authentication rejected/.test(error.message)) {
+        throw new Error(`${error.message}\n${preset.authHint}`);
+      }
+      throw error;
+    }
 
     if (discovery.models.length === 0) {
       throw new Error("The provider returned an empty model list");

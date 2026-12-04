@@ -19,14 +19,25 @@ export const PROVIDER_PRESETS = {
   },
   bailian: {
     id: "bailian",
-    label: "Alibaba Cloud Bailian (DashScope compatible-mode)",
+    label: "Alibaba Cloud Bailian (DashScope, Beijing)",
     baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
     api: "openai-completions",
     apiKeyEnv: "DASHSCOPE_API_KEY",
     builtIn: false,
     // Bailian switches thinking with a top-level `enable_thinking` field, which
     // is what pi's "qwen" thinking format sends.
-    compat: { thinkingFormat: "qwen" }
+    compat: { thinkingFormat: "qwen" },
+    authHint: "Bailian keys are region-bound: a key issued in Singapore only works with --preset bailian-intl."
+  },
+  "bailian-intl": {
+    id: "bailian-intl",
+    label: "Alibaba Cloud Model Studio (DashScope, Singapore)",
+    baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+    api: "openai-completions",
+    apiKeyEnv: "DASHSCOPE_API_KEY",
+    builtIn: false,
+    compat: { thinkingFormat: "qwen" },
+    authHint: "Bailian keys are region-bound: a key issued in Beijing only works with --preset bailian."
   }
 };
 

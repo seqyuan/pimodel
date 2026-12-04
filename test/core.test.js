@@ -514,9 +514,28 @@ test("fetchModelsResult reports authentication failures instead of a generic err
   t.after(() => {
     globalThis.fetch = originalFetch;
   });
-  globalThis.fetch = async (url) => new Response(JSON.stringify({ error: "nope" }), { status: 401, headers: { "content-type": "application/json" } });
+  globalThis.fetch = async (url) => new Response(JSON.stringify({ error: { message: "Incorrect API key provided.", code: "invalid_api_key" } }), { status: 401, headers: { "content-type": "application/json" } });
 
-  await assert.rejects(() => fetchModelsResult("https://api.test", "bad-key"), /Authentication rejected \(HTTP 401\).*check the API key/);
+  await assert.rejects(
+    () => fetchModelsResult("https://api.test", "bad-key"),
+    (error) => {
+      // The provider's own wording must survive into the error.
+      assert.match(error.message, /Authentication rejected \(HTTP 401\)/);
+      assert.match(error.message, /Incorrect API key provided\./);
+      assert.match(error.message, /check the API key/i);
+      return true;
+    }
+  );
+});
+
+test("getModelListEndpoints does not probe /v1/v1/models for a /v1 base URL", () => {
+  const endpoints = getModelListEndpoints("https://dashscope.aliyuncs.com/compatible-mode/v1");
+  assert.deepEqual(endpoints, [
+    "https://dashscope.aliyuncs.com/compatible-mode/v1/models",
+    "https://dashscope.aliyuncs.com/compatible-mode/v1/api/models",
+    "https://dashscope.aliyuncs.com/compatible-mode/v1/api/tags"
+  ]);
+  assert.ok(getModelListEndpoints("https://api.openai.com").includes("https://api.openai.com/v1/models"));
 });
 
 test("fetchModelsResult returns the endpoint that answered", async (t) => {
@@ -568,15 +587,18 @@ test("writeModelsConfig creates missing directories", async () => {
 });
 
 test("presets expose known providers and report unknown names", () => {
-  assert.deepEqual(presetNames().sort(), ["bailian", "deepseek"]);
+  assert.deepEqual(presetNames().sort(), ["bailian", "bailian-intl", "deepseek"]);
   assert.equal(resolvePreset("DeepSeek").id, "deepseek");
   assert.equal(resolvePreset("deepseek").builtIn, true);
   assert.equal(resolvePreset("bailian").builtIn, false);
   assert.equal(resolvePreset("bailian").baseUrl, "https://dashscope.aliyuncs.com/compatible-mode/v1");
+  assert.equal(resolvePreset("bailian-intl").baseUrl, "https://dashscope-intl.aliyuncs.com/compatible-mode/v1");
   assert.deepEqual(resolvePreset("bailian").compat, { thinkingFormat: "qwen" });
+  assert.match(resolvePreset("bailian").authHint, /region-bound/);
+  assert.match(resolvePreset("bailian-intl").authHint, /region-bound/);
   assert.equal(resolvePreset("nope"), undefined);
   assert.equal(resolvePreset(""), undefined);
-  assert.equal(listPresets().length, 2);
+  assert.equal(listPresets().length, 3);
 });
 
 async function writeCatalog(directory, catalog) {
@@ -787,8 +809,8 @@ test("importModels drops a model compat that is identical to the provider compat
 
 test("preset helpers are reachable from the package entry point", async () => {
   const core = await import("../src/core.js");
-  assert.deepEqual(core.presetNames().sort(), ["bailian", "deepseek"]);
+  assert.deepEqual(core.presetNames().sort(), ["bailian", "bailian-intl", "deepseek"]);
   assert.equal(core.resolvePreset("deepseek").builtIn, true);
   assert.equal(core.PROVIDER_PRESETS.bailian.baseUrl, "https://dashscope.aliyuncs.com/compatible-mode/v1");
-  assert.equal(core.listPresets().length, 2);
+  assert.equal(core.listPresets().length, 3);
 });

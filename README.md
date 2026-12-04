@@ -41,7 +41,22 @@ pimodel --preset bailian  --api-key "$DASHSCOPE_API_KEY"
 | Preset | Base URL | Notes |
 |---|---|---|
 | `deepseek` | `https://api.deepseek.com` | pi already ships these models → **credential-only** |
-| `bailian` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | adds `compat.thinkingFormat: "qwen"` |
+| `bailian` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | Alibaba Cloud Bailian, Beijing region |
+| `bailian-intl` | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` | Model Studio, Singapore region |
+
+Both Bailian presets add `compat.thinkingFormat: "qwen"`.
+
+Bailian keys are **region-bound**: a Singapore key against the Beijing endpoint
+returns `401 invalid_api_key`. Pick the preset that matches where the key was
+issued. The same applies to other region-scoped providers, so a `401` now prints
+the provider's own explanation plus the preset's hint:
+
+```text
+Error: Authentication rejected (HTTP 401) at https://dashscope.aliyuncs.com/compatible-mode/v1/models:
+Incorrect API key provided. For details, see: https://help.aliyun.com/zh/model-studio/error-code#apikey-error
+Check the API key, and that it belongs to the same region as the endpoint.
+Bailian keys are region-bound: a key issued in Singapore only works with --preset bailian-intl.
+```
 
 A preset marked `builtIn` writes **only the API key**, never a `models` array. pi
 replaces a catalog model with any `models` entry sharing its id, so writing the

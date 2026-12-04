@@ -266,8 +266,12 @@ export function getModelListEndpoints(baseUrl) {
     // The user pasted a full model-list URL instead of a base URL.
     endpoints.push(normalized);
   }
+  // A base URL that already carries /v1 would otherwise probe /v1/v1/models,
+  // which only adds a guaranteed 404 to the log.
+  if (!/\/v1$/.test(normalized)) {
+    endpoints.push(`${normalized}/v1/models`);
+  }
   endpoints.push(
-    `${normalized}/v1/models`,
     `${normalized}/models`,
     `${normalized}/api/models`,
     `${normalized}/api/tags`
@@ -323,7 +327,7 @@ export async function fetchModelsResult(baseUrl, apiKey = "", log = () => {}) {
         return { models: parseModelList(payload), endpoint, attempts };
       }
 
-      attempts.push({ endpoint, status: response.status });
+      attempts.push({ endpoint, status: response.status, detail: await readRemoteErrorDetail(response) });
       if (response.status !== 404) {
         log(`Status ${response.status} from ${endpoint}`);
       }
@@ -337,10 +341,36 @@ export async function fetchModelsResult(baseUrl, apiKey = "", log = () => {}) {
   throw buildDiscoveryError(baseUrl, attempts);
 }
 
+/** Pulls the provider's own explanation out of a failed response. */
+async function readRemoteErrorDetail(response) {
+  try {
+    const text = (await response.text()).slice(0, 2000);
+    if (!text) {
+      return undefined;
+    }
+    try {
+      const parsed = JSON.parse(text);
+      const message = parsed?.error?.message ?? parsed?.error?.code ?? parsed?.message;
+      if (typeof message === "string" && message.trim()) {
+        return message.trim().slice(0, 300);
+      }
+    } catch {
+      // Not JSON: fall through to the raw body.
+    }
+    return text.replace(/\s+/g, " ").trim().slice(0, 300);
+  } catch {
+    return undefined;
+  }
+}
+
 function buildDiscoveryError(baseUrl, attempts) {
   const rejected = attempts.find((attempt) => attempt.status === 401 || attempt.status === 403);
   if (rejected) {
-    return new Error(`Authentication rejected (HTTP ${rejected.status}) at ${rejected.endpoint}; check the API key.`);
+    const reason = rejected.detail ? `: ${rejected.detail}` : "";
+    return new Error(
+      `Authentication rejected (HTTP ${rejected.status}) at ${rejected.endpoint}${reason}\n` +
+      "Check the API key, and that it belongs to the same region as the endpoint."
+    );
   }
   const detail = attempts
     .map((attempt) => (attempt.status ? `${attempt.endpoint} -> HTTP ${attempt.status}` : `${attempt.endpoint} -> ${attempt.error}`))
