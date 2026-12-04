@@ -1419,3 +1419,7 @@ function isRecord(value) {
 function unique(items) {
   return Array.from(new Set(items));
 }
+
+// Re-exported so the documented preset helpers work through the "." entry
+// point; `exports` in package.json does not expose `./src/presets.js`.
+export { PROVIDER_PRESETS, listPresets, presetNames, resolvePreset } from "./presets.js";

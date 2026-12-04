@@ -784,3 +784,11 @@ test("importModels drops a model compat that is identical to the provider compat
   assert.deepEqual(different.compat, { thinkingFormat: "qwen", supportsStore: false });
   assert.deepEqual(written.providers.bailian.compat, { thinkingFormat: "qwen" });
 });
+
+test("preset helpers are reachable from the package entry point", async () => {
+  const core = await import("../src/core.js");
+  assert.deepEqual(core.presetNames().sort(), ["bailian", "deepseek"]);
+  assert.equal(core.resolvePreset("deepseek").builtIn, true);
+  assert.equal(core.PROVIDER_PRESETS.bailian.baseUrl, "https://dashscope.aliyuncs.com/compatible-mode/v1");
+  assert.equal(core.listPresets().length, 2);
+});
