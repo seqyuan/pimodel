@@ -6,11 +6,9 @@ import test from "node:test";
 import {
   DEFAULT_API,
   MODELS_SCHEMA_URL,
-  SettingsConflictError,
   applyCatalogMetadata,
   convertToPiModels,
   deriveProviderBaseUrl,
-  detectProviderConflict,
   estimateModelParams,
   extractModelCapabilities,
   extractModelLimits,
@@ -22,10 +20,12 @@ import {
   importModels,
   inferModelInput,
   maskSecret,
+  mergeModelEntry,
   mergeProviderConfig,
   parseModelList,
   readModelsConfig,
   readPiCatalog,
+  resolveProviderTarget,
   resolveConfigPath,
   selectModels,
   writeModelsConfig
@@ -135,7 +135,7 @@ test("mergeProviderConfig creates a provider and omits an empty apiKey", () => {
   });
 });
 
-test("mergeProviderConfig updates an existing provider by name", () => {
+test("mergeProviderConfig updates an existing provider matched by base URL", () => {
   const config = { providers: { openai: provider() } };
   const result = mergeProviderConfig(config, {
     provider: "openai",
@@ -145,15 +145,28 @@ test("mergeProviderConfig updates an existing provider by name", () => {
     models: [{ id: "model-b" }]
   });
 
-  assert.equal(result.matchedBy, "name");
+  assert.equal(result.matchedBy, "baseUrl");
   assert.equal(result.createdProvider, false);
   assert.equal(result.config.providers.openai.apiKey, "key-2");
-  assert.deepEqual(result.config.providers.openai.models.map((m) => m.id), ["model-a", "model-b"]);
-  assert.deepEqual(result.addedModels.map((m) => m.id), ["model-b"]);
-  assert.deepEqual(result.skippedModels, []);
+  assert.deepEqual(result.warnings, [], "same name, same endpoint: nothing to report");
 });
 
-test("mergeProviderConfig repairs a wrong api key instead of duplicating the provider", () => {
+test("a preset owns its provider id, so it wins over the base URL", () => {
+  const config = { providers: { bailian: { baseUrl: "https://old.example/v1", api: DEFAULT_API, models: [] } } };
+  const result = mergeProviderConfig(config, {
+    provider: "bailian",
+    presetId: "bailian",
+    baseUrl: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+    api: DEFAULT_API,
+    models: [{ id: "qwen3.8-max" }]
+  });
+
+  assert.equal(result.matchedBy, "preset");
+  assert.equal(result.config.providers.bailian.baseUrl, "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1");
+  assert.deepEqual(Object.keys(result.config.providers), ["bailian"]);
+});
+
+test("mergeProviderConfig reuses the stored name for a matching base URL", () => {
   const config = { providers: { work: provider({ apiKey: "wrong" }) } };
   const result = mergeProviderConfig(config, {
     provider: "work-proxy",
@@ -164,9 +177,46 @@ test("mergeProviderConfig repairs a wrong api key instead of duplicating the pro
   });
 
   assert.equal(result.matchedBy, "baseUrl");
+  assert.equal(result.providerName, "work");
   assert.deepEqual(Object.keys(result.config.providers), ["work"]);
   assert.equal(result.config.providers.work.apiKey, "right");
-  assert.match(result.warnings.join(" "), /matched existing provider "work"/);
+  assert.match(result.warnings.join(" "), /updating existing provider "work"/);
+});
+
+test("a name bound to another endpoint is never stolen; the import lands on a suffix", () => {
+  const config = { providers: { openai: provider() } };
+  const result = mergeProviderConfig(config, {
+    provider: "openai",
+    baseUrl: "https://api.othervendor.com/v1",
+    apiKey: "other-key",
+    api: DEFAULT_API,
+    models: [{ id: "other-model" }]
+  });
+
+  assert.equal(result.providerName, "openai-2");
+  assert.equal(result.createdProvider, true);
+  assert.deepEqual(Object.keys(result.config.providers).sort(), ["openai", "openai-2"]);
+  assert.equal(result.config.providers.openai.baseUrl, "https://api.example.com/v1");
+  assert.deepEqual(result.config.providers.openai.models, provider().models);
+  assert.equal(result.config.providers["openai-2"].baseUrl, "https://api.othervendor.com/v1");
+  assert.match(result.warnings.join(" "), /"openai" is already bound to/);
+});
+
+test("repeated collisions keep counting up", () => {
+  const config = {
+    providers: {
+      openai: provider(),
+      "openai-2": provider({ baseUrl: "https://api.second.test/v1" })
+    }
+  };
+  const result = mergeProviderConfig(config, {
+    provider: "openai",
+    baseUrl: "https://api.third.test/v1",
+    api: DEFAULT_API,
+    models: []
+  });
+
+  assert.equal(result.providerName, "openai-3");
 });
 
 test("mergeProviderConfig clears the api key when an empty value is given", () => {
@@ -193,131 +243,122 @@ test("mergeProviderConfig keeps the stored api key when none is provided", () =>
   assert.equal(result.config.providers.local.apiKey, "key-1");
 });
 
-test("mergeProviderConfig replaces or skips existing models", () => {
-  const options = {
+test("mergeProviderConfig reconciles the model list instead of appending", () => {
+  const config = {
+    providers: {
+      openai: provider({
+        models: [
+          { id: "model-a", contextWindow: 8192, maxTokens: 1024 },
+          { id: "model-b" },
+          { id: "stale-model" }
+        ]
+      })
+    }
+  };
+  const result = mergeProviderConfig(config, {
     provider: "openai",
     baseUrl: "https://api.example.com/v1",
     api: DEFAULT_API,
-    models: [{ id: "model-a", contextWindow: 4096 }]
-  };
-  const config = { providers: { openai: provider() } };
+    models: [
+      { id: "model-a", contextWindow: 8192, maxTokens: 1024 },
+      { id: "model-c" }
+    ]
+  });
 
-  const skipped = mergeProviderConfig(config, options);
-  assert.deepEqual(skipped.skippedModels.map((m) => m.id), ["model-a"]);
-  assert.equal(skipped.config.providers.openai.models[0].contextWindow, 8192);
-
-  const replaced = mergeProviderConfig(config, { ...options, replaceExisting: true });
-  assert.deepEqual(replaced.updatedModels.map((m) => m.id), ["model-a"]);
-  assert.equal(replaced.config.providers.openai.models[0].contextWindow, 4096);
+  assert.deepEqual(result.config.providers.openai.models.map((m) => m.id), ["model-a", "model-c"]);
+  assert.deepEqual(result.addedModels.map((m) => m.id), ["model-c"]);
+  assert.deepEqual(result.updatedModels.map((m) => m.id), ["model-a"]);
+  assert.deepEqual(result.removedModels.map((m) => m.id), ["model-b", "stale-model"]);
 });
 
-test("mergeProviderConfig refuses to rebind a provider name to a different endpoint", () => {
-  const config = { providers: { openai: provider() } };
-
-  assert.throws(
-    () => mergeProviderConfig(config, {
-      provider: "openai",
-      baseUrl: "https://api.othervendor.com/v1",
-      apiKey: "other-key",
-      api: DEFAULT_API,
-      models: [{ id: "other-model" }]
-    }),
-    (error) => {
-      assert.ok(error instanceof SettingsConflictError);
-      assert.equal(error.code, "SETTINGS_CONFLICT");
-      assert.equal(error.detail.storedBaseUrl, "https://api.example.com/v1");
-      assert.equal(error.detail.requestedBaseUrl, "https://api.othervendor.com/v1");
-      assert.match(error.message, /--allow-settings-change/);
-      return true;
+test("a stored model keeps its metadata when the new value is only an estimate", () => {
+  const config = {
+    providers: {
+      openai: provider({ models: [{ id: "model-a", contextWindow: 32768, maxTokens: 4096 }] })
     }
+  };
+  const result = mergeProviderConfig(config, {
+    provider: "openai",
+    baseUrl: "https://api.example.com/v1",
+    api: DEFAULT_API,
+    models: [{ id: "model-a", contextWindow: 8192, maxTokens: 4096 }],
+    modelSources: new Map([["model-a", { contextWindow: "estimated", maxTokens: "estimated" }]])
+  });
+
+  assert.equal(result.config.providers.openai.models[0].contextWindow, 32768, "hand-tuned value survives");
+  assert.equal(result.config.providers.openai.models[0].maxTokens, 4096);
+});
+
+test("a measured value overwrites the stored one", () => {
+  const config = {
+    providers: {
+      openai: provider({ models: [{ id: "model-a", contextWindow: 8192, maxTokens: 1024 }] })
+    }
+  };
+  const result = mergeProviderConfig(config, {
+    provider: "openai",
+    baseUrl: "https://api.example.com/v1",
+    api: DEFAULT_API,
+    models: [{ id: "model-a", contextWindow: 200000, maxTokens: 64000 }],
+    modelSources: new Map([["model-a", { contextWindow: "sourced", maxTokens: "sourced" }]])
+  });
+
+  assert.equal(result.config.providers.openai.models[0].contextWindow, 200000);
+  assert.equal(result.config.providers.openai.models[0].maxTokens, 64000);
+});
+
+test("mergeModelEntry leaves fields the tool does not own untouched", () => {
+  const merged = mergeModelEntry(
+    {
+      id: "model-a",
+      name: "Old name",
+      contextWindow: 8192,
+      samplingParams: { temperature: 0.2 },
+      headers: { "x-team": "ml" },
+      baseUrl: "https://pinned.example/v1"
+    },
+    { id: "model-a", name: "model-a", contextWindow: 200000, maxTokens: 64000 },
+    { contextWindow: "sourced", maxTokens: "sourced" }
   );
 
-  assert.deepEqual(config.providers.openai, provider());
+  assert.equal(merged.name, "model-a", "tool owns name");
+  assert.equal(merged.contextWindow, 200000);
+  assert.deepEqual(merged.samplingParams, { temperature: 0.2 });
+  assert.deepEqual(merged.headers, { "x-team": "ml" });
+  assert.equal(merged.baseUrl, "https://pinned.example/v1");
 });
 
-test("mergeProviderConfig rebinds a provider when the change is allowed", () => {
-  const config = { providers: { openai: provider() } };
-  const result = mergeProviderConfig(config, {
-    provider: "openai",
-    baseUrl: "https://api.othervendor.com/v1",
-    apiKey: "other-key",
-    api: DEFAULT_API,
-    models: [{ id: "model-b" }],
-    allowSettingsChange: true
+test("resolveProviderTarget follows the identity rule", () => {
+  const providers = {
+    OpenAI: { baseUrl: "https://api.example.com/v1" },
+    other: { baseUrl: "https://api.other.test/v1" }
+  };
+
+  // Custom endpoint whose base URL is already stored: reuse the stored name.
+  assert.deepEqual(
+    resolveProviderTarget(providers, { provider: "mine", baseUrl: "https://api.example.com/v1" }),
+    { providerName: "OpenAI", matchedBy: "baseUrl", warnings: ['updating existing provider "OpenAI": it already uses https://api.example.com/v1'] }
+  );
+
+  // Custom endpoint, free name: create it.
+  assert.deepEqual(
+    resolveProviderTarget(providers, { provider: "fresh", baseUrl: "https://api.fresh.test/v1" }),
+    { providerName: "fresh", matchedBy: "new", warnings: [] }
+  );
+
+  // Name taken by another endpoint: never steal it.
+  const stolen = resolveProviderTarget(providers, { provider: "other", baseUrl: "https://api.fresh.test/v1" });
+  assert.equal(stolen.providerName, "other-2");
+  assert.match(stolen.warnings[0], /"other" is already bound to https:\/\/api.other.test\/v1/);
+
+  // A preset owns its id and may rebind it.
+  const preset = resolveProviderTarget(providers, {
+    provider: "OpenAI",
+    presetId: "openai",
+    baseUrl: "https://api.newvendor.test/v1"
   });
-
-  assert.equal(result.matchedBy, "name");
-  assert.equal(result.config.providers.openai.baseUrl, "https://api.othervendor.com/v1");
-  assert.equal(result.config.providers.openai.apiKey, "other-key");
-  // Models from the old endpoint are kept, never dropped silently.
-  assert.deepEqual(result.config.providers.openai.models.map((m) => m.id), ["model-a", "model-b"]);
-  assert.equal(result.settingsConflict.storedBaseUrl, "https://api.example.com/v1");
-  assert.match(result.warnings.join(" "), /rebound provider "openai"/);
-});
-
-test("mergeProviderConfig previews a rebind during a dry run instead of throwing", () => {
-  const config = { providers: { openai: provider() } };
-  const result = mergeProviderConfig(config, {
-    provider: "openai",
-    baseUrl: "https://api.othervendor.com/v1",
-    api: DEFAULT_API,
-    models: [],
-    dryRun: true
-  });
-
-  assert.equal(result.config.providers.openai.baseUrl, "https://api.othervendor.com/v1");
-  assert.match(result.warnings.join(" "), /dry run: would rebind provider "openai"/);
-});
-
-test("mergeProviderConfig rotates credentials for the same endpoint without a warning", () => {
-  const config = { providers: { openai: provider() } };
-  const result = mergeProviderConfig(config, {
-    provider: "openai",
-    baseUrl: "https://api.example.com/v1/",
-    apiKey: "rotated-key",
-    api: DEFAULT_API,
-    models: []
-  });
-
-  assert.equal(result.matchedBy, "name");
-  assert.equal(result.settingsConflict, undefined);
-  assert.deepEqual(result.warnings, []);
-  assert.equal(result.config.providers.openai.apiKey, "rotated-key");
-});
-
-test("mergeProviderConfig treats a base url alias as the same endpoint", () => {
-  const config = { providers: { openai: provider() } };
-  const result = mergeProviderConfig(config, {
-    provider: "openai",
-    // The user pasted a full model-list URL; the alias must not look like a move.
-    baseUrl: "https://api.example.com/v1/models",
-    baseUrlAliases: ["https://api.example.com/v1"],
-    api: DEFAULT_API,
-    models: []
-  });
-
-  assert.equal(result.settingsConflict, undefined);
-  assert.deepEqual(result.warnings, []);
-});
-
-test("detectProviderConflict only reports a genuine name/endpoint mismatch", () => {
-  const config = { providers: { OpenAI: provider() } };
-
-  assert.equal(detectProviderConflict(config, { provider: "openai", baseUrl: "https://api.example.com/v1" }), undefined);
-  assert.equal(detectProviderConflict(config, { provider: "unknown", baseUrl: "https://api.othertest.com/v1" }), undefined);
-  assert.equal(detectProviderConflict({ providers: {} }, { provider: "openai", baseUrl: "https://x.test" }), undefined);
-
-  const conflict = detectProviderConflict(config, {
-    provider: "openai",
-    baseUrl: "https://api.othervendor.com/v1",
-    apiKey: "sk-rotated-key"
-  });
-
-  assert.equal(conflict.providerName, "OpenAI", "case-insensitive name match");
-  assert.equal(conflict.storedBaseUrl, "https://api.example.com/v1");
-  assert.equal(conflict.requestedBaseUrl, "https://api.othervendor.com/v1");
-  assert.equal(conflict.apiKeyChanges, true);
-  assert.equal(conflict.existingModelCount, 1);
+  assert.equal(preset.providerName, "OpenAI");
+  assert.equal(preset.matchedBy, "preset");
 });
 
 test("maskSecret keeps a key recognizable without leaking it", () => {
@@ -328,28 +369,27 @@ test("maskSecret keeps a key recognizable without leaking it", () => {
   assert.equal(maskSecret("sk-abcdefghijklmnop"), "sk-a...op");
 });
 
-test("importModels refuses to rebind and leaves the config untouched", async () => {
+test("importModels never writes into a provider bound to another endpoint", async () => {
   const configPath = await tempConfigPath();
   await writeModelsConfig(configPath, {
     providers: { openai: { baseUrl: "https://api.example.com/v1", api: DEFAULT_API, apiKey: "key-1", models: [] } }
   });
-  const before = await readFile(configPath, "utf8");
 
-  await assert.rejects(
-    () => importModels({
-      provider: "openai",
-      baseUrl: "https://api.othervendor.com/v1",
-      apiKey: "other-key",
-      configPath,
-      enrich: false,
-      fetchedModels: [{ id: "other-model" }],
-      discoveredEndpoint: "https://api.othervendor.com/v1/models"
-    }),
-    (error) => error instanceof SettingsConflictError
-  );
+  const result = await importModels({
+    provider: "openai",
+    baseUrl: "https://api.othervendor.com/v1",
+    apiKey: "other-key",
+    configPath,
+    enrich: false,
+    fetchedModels: [{ id: "other-model" }],
+    discoveredEndpoint: "https://api.othervendor.com/v1/models"
+  });
 
-  assert.equal(await readFile(configPath, "utf8"), before);
-  await assert.rejects(() => readFile(`${configPath}.bak`, "utf8"));
+  const written = JSON.parse(await readFile(configPath, "utf8"));
+  assert.equal(result.matchedProvider, "openai-2");
+  assert.equal(written.providers.openai.baseUrl, "https://api.example.com/v1");
+  assert.equal(written.providers.openai.apiKey, "key-1");
+  assert.equal(written.providers["openai-2"].apiKey, "other-key");
 });
 
 test("extractModelCapabilities reads modalities from every supported shape", () => {
@@ -713,13 +753,13 @@ test("convertToPiModels carries catalog-only fields into models.json", () => {
   assert.deepEqual(model.cost, { input: 2, output: 6, cacheRead: 0.25, cacheWrite: 2.5 });
 });
 
-test("mergeProviderConfig credential-only creates a provider without a models array", () => {
+test("mergeProviderConfig skipModels creates a provider without a models array", () => {
   const result = mergeProviderConfig({ providers: {} }, {
     provider: "deepseek",
     baseUrl: "https://api.deepseek.com",
     apiKey: "sk-1",
     api: DEFAULT_API,
-    credentialOnly: true,
+    skipModels: true,
     models: []
   });
 
@@ -732,7 +772,7 @@ test("mergeProviderConfig credential-only creates a provider without a models ar
   });
 });
 
-test("mergeProviderConfig credential-only rotates the key without touching models or baseUrl", () => {
+test("mergeProviderConfig skipModels rotates the key without touching models or baseUrl", () => {
   const config = {
     providers: {
       deepseek: { baseUrl: "https://proxy.test/v1", api: DEFAULT_API, apiKey: "old", models: [{ id: "kept" }] }
@@ -741,28 +781,29 @@ test("mergeProviderConfig credential-only rotates the key without touching model
 
   const result = mergeProviderConfig(config, {
     provider: "deepseek",
+    presetId: "deepseek",
     baseUrl: "https://api.deepseek.com",
     apiKey: "new",
     api: DEFAULT_API,
-    credentialOnly: true,
+    skipModels: true,
     models: []
   });
 
+  assert.equal(result.providerName, "deepseek");
   assert.equal(result.config.providers.deepseek.apiKey, "new");
   assert.equal(result.config.providers.deepseek.baseUrl, "https://proxy.test/v1");
   assert.deepEqual(result.config.providers.deepseek.models, [{ id: "kept" }]);
-  assert.equal(result.settingsConflict, undefined, "credential-only never rebinds");
-  assert.match(result.warnings.join(" "), /credential-only mode left provider "deepseek"/);
+  assert.deepEqual(result.warnings, [], "the stored endpoint is simply left alone");
 });
 
-test("importModels credential-only skips discovery entirely", async () => {
+test("importModels skipModels skips discovery entirely", async () => {
   const configPath = await tempConfigPath();
   const result = await importModels({
     provider: "deepseek",
     baseUrl: "https://api.deepseek.com",
     apiKey: "sk-key",
     configPath,
-    credentialOnly: true
+    skipModels: true
   });
 
   assert.equal(result.credentialOnly, true);

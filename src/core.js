@@ -597,19 +597,51 @@ export async function importModels(options = {}, log = () => {}) {
   const api = options.api ?? DEFAULT_API;
   const configPath = resolveConfigPath(options.configPath);
 
-  // Credential-only writes a key for a provider pi already knows. No discovery
-  // and no `models` array, so pi keeps its catalog metadata untouched.
-  if (options.credentialOnly) {
-    return await importCredentialOnly({
+  // `--models none` writes the connection settings only. No discovery, and the
+  // stored model list is left untouched so pi's catalog stays authoritative.
+  if (options.skipModels) {
+    const existingConfig = await readModelsConfig(configPath);
+    const update = mergeProviderConfig(existingConfig, {
       provider,
+      presetId: options.presetId,
       baseUrl: requestedBaseUrl,
       apiKey: options.apiKey,
       api,
       compat: options.compat,
-      configPath,
-      dryRun: options.dryRun,
-      replaceExisting: options.replaceExisting
+      skipModels: true,
+      models: []
     });
+
+    const nextConfig = update.config.$schema
+      ? update.config
+      : { $schema: MODELS_SCHEMA_URL, ...update.config };
+
+    let backupPath;
+    if (!options.dryRun) {
+      ({ backupPath } = await writeModelsConfig(configPath, nextConfig));
+    }
+
+    return {
+      configPath,
+      provider,
+      matchedProvider: update.providerName,
+      matchedBy: update.matchedBy,
+      requestedBaseUrl,
+      baseUrl: requestedBaseUrl,
+      fetchedModels: [],
+      selectedModels: [],
+      piModels: [],
+      estimatedModels: [],
+      credentialOnly: true,
+      catalogFields: new Map(),
+      addedModels: [],
+      updatedModels: [],
+      removedModels: [],
+      warnings: update.warnings,
+      createdProvider: update.createdProvider,
+      backupPath,
+      dryRun: Boolean(options.dryRun)
+    };
   }
 
   const discovery = Array.isArray(options.fetchedModels)
@@ -653,19 +685,28 @@ export async function importModels(options = {}, log = () => {}) {
       return model;
     });
   }
+
+  // Where each limit came from decides whether it may overwrite a stored value.
+  const modelSources = new Map();
+  for (const model of enrichedModels) {
+    modelSources.set(model.id, {
+      contextWindow: model.contextWindow === undefined ? "estimated" : "sourced",
+      maxTokens: model.maxTokens === undefined ? "estimated" : "sourced"
+    });
+  }
+
   const estimatedModels = describeEstimatedModels(enrichedModels);
   const existingConfig = await readModelsConfig(configPath);
   const update = mergeProviderConfig(existingConfig, {
     provider,
+    presetId: options.presetId,
     baseUrl,
     baseUrlAliases: [requestedBaseUrl],
     apiKey: options.apiKey,
     api,
     compat: options.compat,
     models: piModels,
-    replaceExisting: options.replaceExisting,
-    allowSettingsChange: options.allowSettingsChange,
-    dryRun: options.dryRun
+    modelSources
   });
 
   const nextConfig = update.config.$schema
@@ -693,85 +734,12 @@ export async function importModels(options = {}, log = () => {}) {
     catalogFields,
     addedModels: update.addedModels,
     updatedModels: update.updatedModels,
-    skippedModels: update.skippedModels,
-    settingsConflict: update.settingsConflict,
+    removedModels: update.removedModels ?? [],
     warnings: update.warnings,
     createdProvider: update.createdProvider,
     backupPath,
     dryRun: Boolean(options.dryRun)
   };
-}
-
-/**
- * Writes or updates only the credential of a provider pi already knows.
- *
- * A `models` array must never be written here: pi replaces a catalog model with
- * a `models` entry of the same id, so the thinner entries pimodel generates would
- * strip cost, thinkingLevelMap, input limits and compat settings from the
- * built-in catalog. Leaving `models` out keeps the catalog authoritative.
- */
-async function importCredentialOnly({ provider, baseUrl, apiKey, api, compat, configPath, dryRun, replaceExisting }) {
-  const existingConfig = await readModelsConfig(configPath);
-  const update = mergeProviderConfig(existingConfig, {
-    provider,
-    baseUrl,
-    api,
-    apiKey,
-    compat,
-    credentialOnly: true,
-    models: [],
-    replaceExisting,
-    dryRun
-  });
-
-  const nextConfig = update.config.$schema
-    ? update.config
-    : { $schema: MODELS_SCHEMA_URL, ...update.config };
-
-  let backupPath;
-  if (!dryRun) {
-    ({ backupPath } = await writeModelsConfig(configPath, nextConfig));
-  }
-
-  return {
-    configPath,
-    provider,
-    matchedProvider: update.providerName,
-    matchedBy: update.matchedBy,
-    requestedBaseUrl: baseUrl,
-    baseUrl,
-    fetchedModels: [],
-    selectedModels: [],
-    piModels: [],
-    estimatedModels: [],
-    credentialOnly: true,
-    catalogFields: new Map(),
-    addedModels: [],
-    updatedModels: [],
-    skippedModels: [],
-    settingsConflict: undefined,
-    warnings: update.warnings,
-    createdProvider: update.createdProvider,
-    backupPath,
-    dryRun: Boolean(dryRun)
-  };
-}
-
-function sameJson(left, right) {
-  return stableStringify(left) === stableStringify(right);
-}
-
-function stableStringify(value) {
-  if (Array.isArray(value)) {
-    return `[${value.map(stableStringify).join(",")}]`;
-  }
-  if (isRecord(value)) {
-    const entries = Object.keys(value)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`);
-    return `{${entries.join(",")}}`;
-  }
-  return JSON.stringify(value ?? null);
 }
 
 function describeEstimatedModels(models) {
@@ -854,25 +822,6 @@ export async function writeModelsConfig(configPath, config) {
   return { backupPath: backupCreated ? backupPath : undefined };
 }
 
-/**
- * A provider's identity is its base URL; its name is only a label. Matching by
- * name must never silently rebind an existing provider to a different
- * endpoint, because a duplicated name is far more often a second vendor than a
- * corrected URL, and the write also replaces the stored API key.
- */
-export class SettingsConflictError extends Error {
-  constructor(conflict) {
-    super(
-      `provider "${conflict.providerName}" is bound to ${conflict.storedBaseUrl}, ` +
-      `but ${conflict.requestedBaseUrl} was supplied; ` +
-      "pass --allow-settings-change to rebind it, or pick a different --provider name to keep both"
-    );
-    this.name = "SettingsConflictError";
-    this.code = "SETTINGS_CONFLICT";
-    this.detail = conflict;
-  }
-}
-
 /** Shows enough of a secret to recognize it without leaking it into logs. */
 export function maskSecret(value) {
   const text = String(value ?? "");
@@ -885,136 +834,151 @@ export function maskSecret(value) {
   return `${text.slice(0, 4)}...${text.slice(-2)}`;
 }
 
-function describeSettingsConflict(providerName, existingProvider, options = {}) {
-  if (!isRecord(existingProvider)) {
-    return undefined;
+/**
+ * Resolves which stored provider this write targets.
+ *
+ * Identity depends on how the endpoint was named:
+ *   - a preset owns its provider id, so the id is the key;
+ *   - a custom endpoint has no authority over a name, so its base URL is the key.
+ *
+ * A name already taken by a *different* base URL is never stolen: the import
+ * lands on a suffixed id instead. That keeps two vendors from sharing one entry
+ * without needing a confirmation prompt or a --force flag.
+ */
+export function resolveProviderTarget(providers, options = {}) {
+  const warnings = [];
+  const requested = String(options.provider ?? "").trim();
+  const baseUrl = normalizeBaseUrl(options.baseUrl);
+  const aliases = unique([baseUrl, ...(options.baseUrlAliases ?? []).map(normalizeBaseUrl)].filter(Boolean));
+
+  if (!requested) {
+    throw new Error("Provider name is required");
   }
 
-  const requestedBaseUrl = normalizeBaseUrl(options.baseUrl);
-  if (!requestedBaseUrl) {
-    return undefined;
+  const exactName = (name) => Object.keys(providers).find((key) => key.toLowerCase() === name.toLowerCase());
+
+  if (options.presetId) {
+    const existing = exactName(requested) ?? exactName(options.presetId);
+    return {
+      providerName: existing ?? requested,
+      matchedBy: existing ? "preset" : "new",
+      warnings
+    };
   }
 
-  const knownBaseUrls = unique([
-    requestedBaseUrl,
-    ...(options.baseUrlAliases ?? []).map(normalizeBaseUrl)
-  ].filter(Boolean));
-  const storedBaseUrl = normalizeBaseUrl(existingProvider.baseUrl);
+  const byBaseUrl = Object.entries(providers).filter(([, value]) =>
+    aliases.includes(normalizeBaseUrl(value?.baseUrl)));
 
-  // A provider with no stored base URL carries no identity to contradict.
-  if (!storedBaseUrl || knownBaseUrls.includes(storedBaseUrl)) {
-    return undefined;
+  if (byBaseUrl.length === 1) {
+    const [name, value] = byBaseUrl[0];
+    if (name.toLowerCase() !== requested.toLowerCase()) {
+      warnings.push(
+        `updating existing provider "${name}": it already uses ${normalizeBaseUrl(value.baseUrl)}`
+      );
+    }
+    return { providerName: name, matchedBy: "baseUrl", warnings };
   }
 
-  const apiKeyProvided = options.apiKey !== undefined && options.apiKey !== null;
-  const requestedApiKey = apiKeyProvided ? String(options.apiKey).trim() : undefined;
-  const storedApiKey = String(existingProvider.apiKey ?? "");
+  if (byBaseUrl.length > 1) {
+    const preferred = byBaseUrl.find(([name]) => name.toLowerCase() === requested.toLowerCase());
+    const [name] = (preferred ?? byBaseUrl[0]);
+    warnings.push(
+      `${byBaseUrl.length} providers already use ${baseUrl}; updating "${name}". ` +
+      `Rename the others if this is the wrong one.`
+    );
+    return { providerName: name, matchedBy: "baseUrl", warnings };
+  }
 
-  return {
-    providerName,
-    storedBaseUrl,
-    requestedBaseUrl,
-    storedApiKey,
-    requestedApiKey,
-    apiKeyChanges: apiKeyProvided && (requestedApiKey ?? "") !== storedApiKey,
-    existingModelCount: Array.isArray(existingProvider.models) ? existingProvider.models.length : 0
-  };
+  const taken = exactName(requested);
+  if (taken) {
+    const storedBaseUrl = normalizeBaseUrl(providers[taken].baseUrl);
+    const unique = nextAvailableName(providers, requested);
+    warnings.push(
+      `"${taken}" is already bound to ${storedBaseUrl || "(no base URL)"}; ` +
+      `creating "${unique}" instead so both endpoints stay usable`
+    );
+    return { providerName: unique, matchedBy: "new", warnings };
+  }
+
+  return { providerName: requested, matchedBy: "new", warnings };
 }
 
+function nextAvailableName(providers, name) {
+  const taken = new Set(Object.keys(providers).map((key) => key.toLowerCase()));
+  for (let suffix = 2; suffix < 100; suffix += 1) {
+    const candidate = `${name}-${suffix}`;
+    if (!taken.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+  }
+  throw new Error(`Could not find a free provider name based on "${name}"`);
+}
+
+// Fields the tool derives itself, and therefore overwrites outright.
+const TOOL_OWNED_FIELDS = ["id", "name"];
+// Fields copied from pi's catalog: overwritten whenever the catalog knows better.
+const CATALOG_OWNED_FIELDS = ["thinkingLevelMap", "compat", "cost", "promptCache", "inputLimits"];
+
 /**
- * Pre-flight check shared by the CLI and by `mergeProviderConfig`.
- * Returns `undefined` unless an existing provider name is already bound to a
- * different endpoint.
+ * Reconciles one model against what is already stored.
+ *
+ * A measured value (endpoint or pi's catalog) beats a stored one, but an
+ * *estimate* never overwrites data: a hand-corrected contextWindow must not be
+ * clobbered by the fallback. Fields the tool does not own are left untouched so
+ * hand-written samplingParams, headers, or per-model baseUrl survive.
  */
-export function detectProviderConflict(config, options = {}) {
-  const requested = String(options.provider ?? "").trim();
-  if (!requested) {
-    return undefined;
+export function mergeModelEntry(existing, next, sources = {}) {
+  const merged = { ...(isRecord(existing) ? existing : {}) };
+
+  for (const key of TOOL_OWNED_FIELDS) {
+    merged[key] = next[key];
   }
 
-  const providers = isRecord(config?.providers) ? config.providers : {};
-  const existingName = Object.keys(providers).find((name) => name.toLowerCase() === requested.toLowerCase());
-  if (!existingName) {
-    return undefined;
+  for (const key of ["contextWindow", "maxTokens"]) {
+    if (next[key] === undefined) {
+      continue;
+    }
+    if (sources[key] === "sourced" || merged[key] === undefined) {
+      merged[key] = next[key];
+    }
   }
 
-  return describeSettingsConflict(existingName, providers[existingName], options);
+  // `reasoning` and `input` are tool-owned but only present when positive.
+  if (next.reasoning === true) {
+    merged.reasoning = true;
+  } else if (merged.reasoning !== undefined) {
+    delete merged.reasoning;
+  }
+
+  if (next.input?.includes("image")) {
+    merged.input = [...next.input];
+  } else if (merged.input !== undefined) {
+    delete merged.input;
+  }
+
+  for (const key of CATALOG_OWNED_FIELDS) {
+    if (next[key] !== undefined) {
+      merged[key] = next[key];
+    }
+  }
+
+  return merged;
 }
 
 export function mergeProviderConfig(config, options) {
   const providers = { ...(config.providers ?? {}) };
   const baseUrl = normalizeBaseUrl(options.baseUrl);
-  const knownBaseUrls = unique([baseUrl, ...(options.baseUrlAliases ?? []).map(normalizeBaseUrl)].filter(Boolean));
   const apiKeyProvided = options.apiKey !== undefined && options.apiKey !== null;
   const apiKeyValue = apiKeyProvided ? String(options.apiKey).trim() : undefined;
-  const warnings = [];
-
-  let providerName = options.provider;
-  let matchedBy = "new";
-  let settingsConflict;
-
-  if (isRecord(providers[providerName])) {
-    matchedBy = "name";
-  } else {
-    const caseInsensitive = Object.keys(providers).find((name) => name.toLowerCase() === providerName.toLowerCase());
-    if (caseInsensitive) {
-      providerName = caseInsensitive;
-      matchedBy = "name";
-    }
-  }
-
-  if (matchedBy === "name") {
-    // Credential-only bumps never rebind an endpoint, so there is nothing to
-    // confirm: the stored baseUrl is left exactly as it is.
-    settingsConflict = options.credentialOnly
-      ? undefined
-      : describeSettingsConflict(providerName, providers[providerName], {
-          baseUrl,
-          baseUrlAliases: options.baseUrlAliases,
-          apiKey: options.apiKey
-        });
-
-    if (settingsConflict) {
-      // A dry run only previews the rebind; a real run needs explicit consent.
-      if (!options.allowSettingsChange && options.dryRun !== true) {
-        throw new SettingsConflictError(settingsConflict);
-      }
-      warnings.push(
-        options.dryRun === true
-          ? `dry run: would rebind provider "${providerName}" from ${settingsConflict.storedBaseUrl} to ${settingsConflict.requestedBaseUrl}`
-          : `rebound provider "${providerName}": ${settingsConflict.storedBaseUrl} -> ${settingsConflict.requestedBaseUrl}; ` +
-            `${settingsConflict.existingModelCount} model(s) from the old endpoint were kept`
-      );
-    }
-    // Same endpoint with a new key is a routine credential rotation: no prompt.
-  }
-
-  if (matchedBy === "new") {
-    const sameCredentials = Object.entries(providers).find(([, providerConfig]) =>
-      knownBaseUrls.includes(normalizeBaseUrl(providerConfig.baseUrl)) &&
-      (providerConfig.apiKey ?? "") === (apiKeyValue ?? ""));
-    if (sameCredentials) {
-      providerName = sameCredentials[0];
-      matchedBy = "baseUrl+apiKey";
-    }
-  }
-
-  if (matchedBy === "new") {
-    // Re-importing with a corrected key used to create a duplicate provider.
-    const sameBaseUrl = Object.entries(providers).filter(([, providerConfig]) =>
-      knownBaseUrls.includes(normalizeBaseUrl(providerConfig.baseUrl)));
-    if (sameBaseUrl.length === 1) {
-      providerName = sameBaseUrl[0][0];
-      matchedBy = "baseUrl";
-      warnings.push(`matched existing provider "${providerName}" by base URL; its stored connection settings were replaced`);
-    } else if (sameBaseUrl.length > 1) {
-      warnings.push(
-        `${sameBaseUrl.length} providers already use ${baseUrl}; creating a separate provider "${providerName}" (pass the existing name to update it)`
-      );
-    }
-  }
-
+  const target = resolveProviderTarget(providers, options);
+  const providerName = target.providerName;
+  const matchedBy = target.matchedBy;
+  const warnings = [...target.warnings];
   const existingProvider = providers[providerName];
+  const skipModels = options.skipModels === true;
+  const sourcesById = options.modelSources ?? new Map();
+
+  const emptyModelReport = { addedModels: [], updatedModels: [], removedModels: [] };
 
   if (!existingProvider) {
     providers[providerName] = {
@@ -1022,94 +986,29 @@ export function mergeProviderConfig(config, options) {
       api: options.api,
       ...(apiKeyValue ? { apiKey: apiKeyValue } : {}),
       ...(options.compat ? { compat: options.compat } : {}),
-      // A credential-only provider leans on pi's catalog: writing `models` here
-      // would replace catalog entries and lose their metadata.
-      ...(options.credentialOnly ? {} : { models: options.models })
+      // Without models, pi keeps its own catalog entries for this provider id.
+      ...(skipModels ? {} : { models: options.models })
     };
 
     return {
       config: { ...config, providers },
       providerName,
       matchedBy,
-      settingsConflict,
-      addedModels: options.credentialOnly ? [] : options.models,
-      updatedModels: [],
-      skippedModels: [],
       warnings,
-      createdProvider: true
+      createdProvider: true,
+      ...(skipModels ? emptyModelReport : { ...emptyModelReport, addedModels: options.models })
     };
   }
 
-  if (options.credentialOnly) {
-    const nextProvider = { ...existingProvider };
-
-    if (apiKeyProvided) {
-      if (apiKeyValue) {
-        nextProvider.apiKey = apiKeyValue;
-      } else {
-        delete nextProvider.apiKey;
-      }
-    }
-    if (options.compat && nextProvider.compat === undefined) {
-      nextProvider.compat = options.compat;
-    }
-
-    const storedBaseUrl = normalizeBaseUrl(existingProvider.baseUrl);
-    if (baseUrl && storedBaseUrl && storedBaseUrl !== baseUrl) {
-      warnings.push(
-        `credential-only mode left provider "${providerName}" on its stored ${storedBaseUrl}; pass --allow-settings-change with --models to rebind it`
-      );
-    }
-
-    providers[providerName] = nextProvider;
-
-    return {
-      config: { ...config, providers },
-      providerName,
-      matchedBy,
-      settingsConflict,
-      addedModels: [],
-      updatedModels: [],
-      skippedModels: [],
-      warnings,
-      createdProvider: false
-    };
-  }
-
-  const existingModels = Array.isArray(existingProvider.models) ? [...existingProvider.models] : [];
-  const modelIndex = new Map(existingModels.map((model, index) => [model.id, index]));
-  const addedModels = [];
-  const updatedModels = [];
-  const skippedModels = [];
-
-  for (const model of options.models) {
-    const index = modelIndex.get(model.id);
-    if (index === undefined) {
-      modelIndex.set(model.id, existingModels.length);
-      existingModels.push(model);
-      addedModels.push(model);
-      continue;
-    }
-
-    if (options.replaceExisting) {
-      existingModels[index] = model;
-      updatedModels.push(model);
-      continue;
-    }
-
-    skippedModels.push(model);
-  }
-
+  // A credential-only write must not rebind an endpoint that already works.
   const nextProvider = {
     ...existingProvider,
-    // Re-importing treats the latest connection settings as authoritative so a
-    // wrong base URL or a rotated key can be corrected in place.
-    baseUrl,
-    api: options.api ?? existingProvider.api,
-    ...(options.compat ? { compat: options.compat } : {}),
-    models: existingModels
+    ...(skipModels ? {} : { baseUrl }),
+    api: options.api ?? existingProvider.api
   };
-
+  if (options.compat) {
+    nextProvider.compat = options.compat;
+  }
   if (apiKeyProvided) {
     if (apiKeyValue) {
       nextProvider.apiKey = apiKeyValue;
@@ -1118,19 +1017,79 @@ export function mergeProviderConfig(config, options) {
     }
   }
 
+  if (skipModels) {
+    // A credential-only write must not touch the stored model list at all.
+    providers[providerName] = nextProvider;
+    return {
+      config: { ...config, providers },
+      providerName,
+      matchedBy,
+      warnings,
+      createdProvider: false,
+      ...emptyModelReport
+    };
+  }
+
+  const storedModels = Array.isArray(existingProvider.models) ? existingProvider.models : [];
+  const storedById = new Map(storedModels.map((model) => [model.id, model]));
+  const selected = options.models ?? [];
+  const selectedById = new Map(selected.map((model) => [model.id, model]));
+
+  const addedModels = [];
+  const updatedModels = [];
+  // The selection is declarative: anything stored but not selected is dropped.
+  const removedModels = storedModels.filter((model) => !selectedById.has(model.id));
+
+  // Keep the stored order for models that survive, so re-imports produce a
+  // minimal diff, then append the newcomers in selection order.
+  const reconciled = [];
+  for (const stored of storedModels) {
+    const next = selectedById.get(stored.id);
+    if (!next) {
+      continue;
+    }
+    const merged = mergeModelEntry(stored, next, sourcesById.get(next.id));
+    reconciled.push(merged);
+    updatedModels.push(merged);
+  }
+  for (const next of selected) {
+    if (storedById.has(next.id)) {
+      continue;
+    }
+    reconciled.push(next);
+    addedModels.push(next);
+  }
+
+  nextProvider.models = reconciled;
   providers[providerName] = nextProvider;
 
   return {
     config: { ...config, providers },
     providerName,
     matchedBy,
-    settingsConflict,
+    warnings,
+    createdProvider: false,
     addedModels,
     updatedModels,
-    skippedModels,
-    warnings,
-    createdProvider: false
+    removedModels
   };
+}
+
+function sameJson(left, right) {
+  return stableStringify(left) === stableStringify(right);
+}
+
+function stableStringify(value) {
+  if (Array.isArray(value)) {
+    return `[${value.map(stableStringify).join(",")}]`;
+  }
+  if (isRecord(value)) {
+    const entries = Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`);
+    return `{${entries.join(",")}}`;
+  }
+  return JSON.stringify(value ?? null);
 }
 
 export function extractModelLimits(modelData) {

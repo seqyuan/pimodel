@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
 import { stdin as input, stdout as output } from "node:process";
-import { cancel, confirm, isCancel, multiselect, password, select, text } from "@clack/prompts";
+import { cancel, isCancel, multiselect, password, select, text } from "@clack/prompts";
 import {
   CancelledError,
   EndOfInputError,
@@ -10,6 +10,7 @@ import {
   formatModelDescription,
   parseArgs,
   parseModelSelection,
+  parseModelsFlag,
   printModelTable,
   validateAnswer,
   validateBaseUrl,
@@ -18,15 +19,11 @@ import {
 import {
   DEFAULT_API,
   deriveProviderBaseUrl,
-  detectProviderConflict,
   fetchModelsResult,
   getDefaultCatalogPath,
   importModels,
-  maskSecret,
   normalizeBaseUrl,
-  readModelsConfig,
-  readPiCatalog,
-  resolveConfigPath
+  readPiCatalog
 } from "./core.js";
 import { listPresets, presetNames, resolvePreset } from "./presets.js";
 
@@ -41,12 +38,6 @@ main().catch((error) => {
     return;
   }
   if (error instanceof UsageError) {
-    console.error(`Error: ${error.message}`);
-    console.error("Run pimodel --help for usage.");
-    process.exitCode = 2;
-    return;
-  }
-  if (error?.code === "SETTINGS_CONFLICT") {
     console.error(`Error: ${error.message}`);
     console.error("Run pimodel --help for usage.");
     process.exitCode = 2;
@@ -74,7 +65,12 @@ async function main() {
 
 async function runImport(options) {
   try {
+    for (const note of options.deprecations ?? []) {
+      console.error(`deprecated: ${note}`);
+    }
+
     const preset = await resolvePresetChoice(options);
+    const skipModels = parseModelsFlag(options.models)?.skipModels;
 
     const baseUrl = options.baseUrl
       ?? preset?.baseUrl
@@ -95,19 +91,17 @@ async function runImport(options) {
 
     // A provider pi already ships models for needs the key alone: writing a
     // `models` array would replace the catalog entries with thinner ones.
-    const credentialOnly = options.credentialOnly ?? Boolean(preset?.builtIn);
-
-    if (credentialOnly) {
+    if (skipModels ?? Boolean(preset?.builtIn)) {
       const result = await importModels({
         provider,
         baseUrl,
         apiKey,
         api,
         compat: preset?.compat,
+        presetId: preset?.id,
         configPath: options.configPath,
         dryRun: options.dryRun,
-        replaceExisting: options.replaceExisting,
-        credentialOnly: true
+        skipModels: true
       }, (message) => console.error(`- ${message}`));
 
       printSummary(result);
@@ -131,13 +125,6 @@ async function runImport(options) {
       throw new Error("The provider returned an empty model list");
     }
 
-    await resolveSettingsConflict({
-      options,
-      provider,
-      requestedBaseUrl: baseUrl,
-      discoveredEndpoint: discovery.endpoint
-    });
-
     const selection = await chooseModels(discovery.models, options);
 
     const result = await importModels({
@@ -146,11 +133,10 @@ async function runImport(options) {
       provider,
       api,
       compat: preset?.compat,
+      presetId: preset?.id,
       catalog: await readPiCatalog(getDefaultCatalogPath(), (message) => console.error(`- ${message}`)),
       configPath: options.configPath,
       dryRun: options.dryRun,
-      replaceExisting: options.replaceExisting,
-      allowSettingsChange: options.allowSettingsChange,
       enrich: options.noEnrich ? false : undefined,
       fetchedModels: discovery.models,
       discoveredEndpoint: discovery.endpoint,
@@ -163,46 +149,9 @@ async function runImport(options) {
   }
 }
 
-/**
- * Picks a known provider when the user did not name one. Custom endpoints keep
- * the old behaviour: `--base-url` or a typed URL.
- */
-async function resolvePresetChoice(options) {
-  if (options.preset !== undefined) {
-    const preset = resolvePreset(options.preset);
-    if (!preset) {
-      throw new UsageError(`Unknown preset: ${options.preset} (available: ${presetNames().join(", ")})`);
-    }
-    return preset;
-  }
-
-  if (options.baseUrl || !isInteractive()) {
-    return undefined;
-  }
-
-  const choice = await select({
-    message: "Provider",
-    options: [
-      ...listPresets().map((preset) => ({
-        value: preset.id,
-        label: preset.label,
-        hint: preset.builtIn ? `${preset.baseUrl} · models from pi's catalog` : preset.baseUrl
-      })),
-      { value: "custom", label: "Custom OpenAI-compatible endpoint", hint: "type the base URL yourself" }
-    ]
-  });
-
-  if (isCancel(choice)) {
-    cancel("Cancelled");
-    throw new CancelledError();
-  }
-
-  return choice === "custom" ? undefined : resolvePreset(choice);
-}
-
 function printSummary(result) {
   const action = result.createdProvider ? "created" : "updated";
-  const matched = result.matchedBy === "name" || result.matchedBy === "new" ? "" : ` (matched by ${result.matchedBy})`;
+  const matched = result.matchedBy === "new" ? "" : ` (matched by ${result.matchedBy})`;
   console.error(`\n${action} provider: ${result.matchedProvider}${matched}`);
   console.error(`config: ${result.configPath}`);
 
@@ -216,10 +165,20 @@ function printSummary(result) {
     console.error(`baseUrl: ${result.baseUrl}`);
   }
 
-  console.error(
-    `selected: ${result.selectedModels.length} | added: ${result.addedModels.length} | ` +
-    `updated: ${result.updatedModels.length} | skipped: ${result.skippedModels.length}`
-  );
+  if (!result.credentialOnly) {
+    const removed = result.removedModels ?? [];
+    console.error(
+      `models: ${result.addedModels.length} added | ${result.updatedModels.length} updated | ` +
+      `${removed.length} removed`
+    );
+    // Deletions are the one destructive part of a declarative import, so the
+    // ids are named instead of counted.
+    const preview = removed.slice(0, 10).map((model) => model.id);
+    if (preview.length > 0) {
+      const more = removed.length > preview.length ? `, ... ${removed.length - preview.length} more` : "";
+      console.error(`removed: ${preview.join(", ")}${more}`);
+    }
+  }
 
   const imageModels = result.piModels.filter((model) => model.input?.includes("image"));
   const reasoningModels = result.piModels.filter((model) => model.reasoning);
@@ -266,62 +225,43 @@ function printSummary(result) {
 }
 
 /**
- * `mergeProviderConfig` matches an existing provider by name before it looks
- * at the base URL, so a duplicated name silently rebinds the stored endpoint
- * and API key. This asks a human to confirm that rebind before any model
- * picking happens. Scripted runs get the hard error from the core instead.
+ * Resolves the provider preset, either from the positional argument or from the
+ * first interactive prompt. A custom endpoint keeps the old behaviour: `--base-url`
+ * or a typed URL.
  */
-async function resolveSettingsConflict({ options, provider, requestedBaseUrl, discoveredEndpoint }) {
-  if (options.allowSettingsChange) {
-    return;
+async function resolvePresetChoice(options) {
+  if (options.preset !== undefined) {
+    const preset = resolvePreset(options.preset);
+    if (!preset) {
+      throw new UsageError(
+        `Unknown provider "${options.preset}". Try one of: ${presetNames().join(", ")}`
+      );
+    }
+    return preset;
   }
 
-  const providerBaseUrl = discoveredEndpoint
-    ? deriveProviderBaseUrl(requestedBaseUrl, discoveredEndpoint, options.api ?? DEFAULT_API)
-    : normalizeBaseUrl(requestedBaseUrl);
-  const config = await readModelsConfig(resolveConfigPath(options.configPath));
-  const conflict = detectProviderConflict(config, {
-    provider,
-    baseUrl: providerBaseUrl,
-    baseUrlAliases: [requestedBaseUrl],
-    apiKey: options.apiKey
+  if (options.baseUrl || !isInteractive()) {
+    return undefined;
+  }
+
+  const choice = await select({
+    message: "Provider",
+    options: [
+      ...listPresets().map((preset) => ({
+        value: preset.id,
+        label: preset.label,
+        hint: preset.builtIn ? `${preset.baseUrl} · models from pi's catalog` : preset.baseUrl
+      })),
+      { value: "custom", label: "Custom OpenAI-compatible endpoint", hint: "type the base URL yourself" }
+    ]
   });
 
-  // A dry run previews the rebind in the summary; non-TTY runs get the error.
-  if (!conflict || options.dryRun || !isInteractive()) {
-    return;
-  }
-
-  console.error("\nThis provider name is already bound to a different endpoint:");
-  console.error(`  provider : ${conflict.providerName}`);
-  console.error(`  stored   : ${conflict.storedBaseUrl}`);
-  console.error(`  supplied : ${conflict.requestedBaseUrl}`);
-  if (conflict.apiKeyChanges) {
-    console.error(`  apiKey   : ${maskSecret(conflict.storedApiKey)} -> ${maskSecret(conflict.requestedApiKey ?? "")}`);
-  }
-  if (conflict.existingModelCount > 0) {
-    console.error(`  models   : ${conflict.existingModelCount} stored from the old endpoint will be kept`);
-  }
-
-  const answer = await confirm({
-    message: `Rebind "${conflict.providerName}" to the new endpoint?`,
-    initialValue: false
-  });
-
-  if (isCancel(answer)) {
+  if (isCancel(choice)) {
     cancel("Cancelled");
     throw new CancelledError();
   }
 
-  if (!answer) {
-    console.error(
-      `Aborted: nothing was written. Re-run with --allow-settings-change to rebind "${conflict.providerName}", ` +
-      `or with --provider ${conflict.providerName}-2 to keep both providers.`
-    );
-    throw new CancelledError();
-  }
-
-  options.allowSettingsChange = true;
+  return choice === "custom" ? undefined : resolvePreset(choice);
 }
 
 async function resolveApiKey(options) {
@@ -338,17 +278,15 @@ async function resolveApiKey(options) {
 }
 
 async function chooseModels(models, options) {
-  if (options.all) {
-    return { allModels: true };
-  }
-  if (options.models !== undefined) {
-    return parseModelSelection(options.models);
+  const requested = parseModelsFlag(options.models);
+  if (requested) {
+    return requested;
   }
 
   if (!isInteractive()) {
     printModelTable(models);
     const answer = await askText({
-      message: "Models to import (all, numbers, ranges, or model IDs)",
+      message: "Models to import (all, numbers, ranges, or model IDs; none keeps the stored list)",
       defaultValue: "all"
     });
     return parseModelSelection(answer);
@@ -468,35 +406,37 @@ function printHelp() {
 Import OpenAI-compatible provider models into PI models.json.
 
 Usage:
-  pimodel [options]
+  pimodel [preset]        # ${presetNames().join(", ")}
+  pimodel --base-url <url> --provider <name>
+
+Positional:
+  [preset]            Known provider; fills in its base URL, API and name
 
 Options:
   --base-url <url>    Provider base URL (e.g. https://api.openai.com/v1)
   --api-key <key>     API key; omit or pass "" for providers without auth
   --provider <name>   PI provider name to create or update
   --api <api>         PI API for the provider (default ${DEFAULT_API})
-  --models <list>     "all", numbers ("1,3"), ranges ("1-5"), or model IDs
-  --all               Import every discovered model
+  --models <list>     "all", numbers ("1,3"), ranges ("1-5"), model IDs, or
+                      "none" to keep the stored list untouched
   --config <path>     Alternate models.json path
-  --preset <name>     Known provider (${presetNames().join(", ")}); skips the base URL prompt
-  --credential-only   Write only the apiKey and keep pi's own catalog models
   --dry-run           Print the plan and write nothing
-  --replace           Overwrite metadata of models that already exist
-  --allow-settings-change
-                      Rebind an existing provider name to a different base URL
   --no-enrich         Skip per-model detail endpoints
   --help, -h          Show help
   --version, -v       Show version
 
-With no options every value is prompted for. Supplying --base-url and
---provider runs the import without any prompts.
+Imports are declarative: the selected models become the provider's model list,
+so unselected models are removed and their ids are listed. Settings are
+overwritten in place. A name already bound to a different base URL is never
+stolen: the import lands on a suffixed id ("name-2").
+
+With no options every value is prompted for, starting with the provider.
 
 Interactive model picker:
   Up / Down     Move
   Space         Toggle current model
   Enter         Confirm selection
   Ctrl+C        Cancel
-
-Large model catalogs are shown in a scrollable, paginated list.
 `);
+
 }

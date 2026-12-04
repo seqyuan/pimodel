@@ -30,12 +30,12 @@ The tool will interactively prompt for:
 
 ### Known providers (presets)
 
-`--preset` fills in the base URL, the API and the provider name, so only the key
-is left to type:
+Name a preset positionally and it fills in the base URL, the API and the provider
+name, so only the key is left to type:
 
 ```bash
-pimodel --preset deepseek --api-key "$DEEPSEEK_API_KEY"
-pimodel --preset bailian  --api-key "$DASHSCOPE_API_KEY"
+pimodel deepseek --api-key "$DEEPSEEK_API_KEY"
+pimodel bailian  --api-key "$DASHSCOPE_API_KEY"
 ```
 
 | Preset | Base URL | Notes |
@@ -63,7 +63,7 @@ preset's hint instead of a generic message:
 Error: Authentication rejected (HTTP 401) at https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/models:
 Invalid API-key provided.
 Check the API key, and that it belongs to the same region as the endpoint.
-This is the MaaS token-plan gateway. If the key came from the DashScope console, use --preset bailian-dashscope instead.
+This is the MaaS token-plan gateway. If the key came from the DashScope console, use `pimodel bailian-dashscope` instead.
 ```
 
 The `/v1` segment is required: `…/compatible-mode/models` returns 404 while
@@ -76,7 +76,7 @@ A preset marked `builtIn` writes **only the API key**, never a `models` array. p
 replaces a catalog model with any `models` entry sharing its id, so writing the
 thinner entries this tool generates would strip `cost`, `thinkingLevelMap`,
 `inputLimits` and `compat` from pi's own catalog. Leaving `models` out keeps the
-catalog authoritative. `--credential-only` applies the same rule to any provider.
+catalog authoritative. `--models none` applies the same rule to any provider.
 
 For a preset that pi does *not* ship, models are still discovered from the
 endpoint and their metadata is copied from pi's catalog by model id (see
@@ -90,24 +90,25 @@ Every prompt has a flag, so the CLI can run without a TTY:
 pimodel --base-url https://api.openai.com/v1 \
         --provider openai \
         --api-key "$OPENAI_API_KEY" \
-        --all --dry-run
+        --models all --dry-run
 ```
 
-| Flag | Description |
+| Flag / argument | Description |
 |---|---|
+| `[preset]` | Positional known provider (`deepseek`, `bailian`, `bailian-dashscope`, `bailian-intl`) |
 | `--base-url <url>` | Provider base URL |
 | `--api-key <key>` | API key; omit or pass `""` for providers without auth |
 | `--provider <name>` | PI provider name to create or update |
 | `--api <api>` | PI API for the provider (default `openai-completions`) |
-| `--models <list>` | `all`, numbers (`1,3`), ranges (`1-5`), or model IDs |
-| `--all` | Import every discovered model |
+| `--models <list>` | `all`, numbers (`1,3`), ranges (`1-5`), model IDs, or `none` |
 | `--config <path>` | Alternate `models.json` path |
-| `--preset <name>` | Known provider (`deepseek`, `bailian`); skips the base URL prompt |
-| `--credential-only` | Write only the API key and keep pi's own catalog models |
 | `--dry-run` | Print the plan and write nothing |
-| `--replace` | Overwrite metadata of models that already exist |
-| `--allow-settings-change` | Rebind an existing provider name to a different base URL |
 | `--no-enrich` | Skip per-model detail endpoints |
+
+`--models none` writes the connection settings only and leaves the stored model
+list untouched. It replaces the old `--credential-only`, which is now a
+deprecated alias, as are `--all`, `--preset`, `--replace`, and
+`--allow-settings-change`; they still parse and print a `deprecated:` line.
 
 Answers may also be piped, in prompt order:
 
@@ -155,35 +156,58 @@ The picker requires at least one selected model; cancelling is `Ctrl+C`.
 
 When stdin or stdout is not a TTY (e.g. piped input), the tool falls back to a prompt-based mode: it prints the model table and asks you to type `all`, model numbers (`1,3`), ranges (`1-5`), or model IDs.
 
-### Provider matching and re-import
+### Provider identity and re-import
 
-A provider's identity is its **base URL**; the name is only a label. Matching
-runs in this order:
+Which stored provider a run targets depends on how the endpoint was named:
 
-1. the provider name (case-insensitive),
-2. an existing provider with the same `baseUrl` + `apiKey`,
-3. a single existing provider with the same `baseUrl` — a warning is printed because its stored connection settings are replaced.
+| How you named it | Identity | Effect |
+|---|---|---|
+| a preset (`pimodel bailian`) | the preset id | that provider is created or **rebound** to the preset's base URL |
+| a custom `--base-url` | the normalized base URL | the provider already using that URL is updated, whatever its name |
 
-When the name matches and the base URL is the same, the stored `apiKey` is
-overwritten (or removed by passing `--api-key ""`), so credentials can be
-rotated in place.
-
-When the name matches but the base URL is **different**, the run stops with a
-`SETTINGS_CONFLICT` error instead of silently rebinding the provider:
+A name already bound to a **different** base URL is never taken over. The import
+lands on a suffixed id instead, so two vendors can never end up sharing one
+entry:
 
 ```text
-Error: provider "openai" is bound to https://api.oldvendor.example/v1, but
-http://127.0.0.1:8899/v1 was supplied; pass --allow-settings-change to rebind
-it, or pick a different --provider name to keep both
+created provider: openai-2
+warning: "openai" is already bound to https://api.a.example/v1; creating
+"openai-2" instead so both endpoints stay usable
 ```
 
-In an interactive terminal the same situation is a confirmation prompt that
-defaults to **No**. `--dry-run` previews the rebind as a warning and writes
-nothing. A rebind keeps the models already stored for the old endpoint (they may
-carry hand-tuned limits) and says so in the summary; `models.json.bak` still
-holds the pre-change file.
+Credentials are rotated in place: passing `--api-key ""` removes a stored key,
+and omitting the flag leaves it alone.
 
-New models are added; existing models are skipped unless `--replace` is given.
+#### Model lists are declarative
+
+The selected models **become** the provider's model list. There is no append and
+no `--replace`:
+
+| | |
+|---|---|
+| selected, not stored | added |
+| selected, already stored | updated (see field ownership below) |
+| stored, not selected | **removed**, and the ids are printed |
+
+```text
+models: 1 added | 1 updated | 2 removed
+removed: qwen3.8-flash, qwen3-max-vl
+```
+
+This is the one destructive part of an import, so `models.json.bak` is always
+written and `--dry-run` previews the plan without touching the file. Use
+`--models none` to skip the model list entirely.
+
+#### Field ownership
+
+An update is a field-level merge, not a replacement:
+
+| Field | Rule |
+|---|---|
+| `id`, `name`, `reasoning`, `input` | tool-owned, always rewritten |
+| `contextWindow`, `maxTokens` | a value measured from the endpoint or pi's catalog overwrites the stored one; an **estimate never does**, so a hand-corrected value survives |
+| `thinkingLevelMap`, `compat`, `cost`, `promptCache`, `inputLimits` | overwritten when pi's catalog has them, otherwise kept |
+| everything else (`samplingParams`, `headers`, per-model `api`/`baseUrl`, …) | never touched |
 
 ### Output safety
 
@@ -266,6 +290,6 @@ const result = await importModels({
 console.log(result.configPath, result.addedModels.length, result.warnings);
 ```
 
-Other exports: `parseModelList`, `selectModels`, `mergeProviderConfig`, `readModelsConfig`, `writeModelsConfig`, `convertToPiModels`, `estimateModelParams`, `deriveProviderBaseUrl`, `getModelListEndpoints`, `fetchModelsResult`, `fetchModelDetail`, `enrichModelsWithRemoteMetadata`, `getDefaultModelsConfigPath`, `getDefaultCatalogPath`, `readPiCatalog`, `findCatalogModel`, `applyCatalogMetadata`, `extractModelLimits`, `extractModelCapabilities`, `inferModelInput`, `detectProviderConflict`, `maskSecret`, `SettingsConflictError`. Preset helpers (`PROVIDER_PRESETS`, `resolvePreset`, `listPresets`, `presetNames`) are re-exported from the package entry point and defined in `src/presets.js`.
+Other exports: `parseModelList`, `selectModels`, `mergeProviderConfig`, `resolveProviderTarget`, `mergeModelEntry`, `readModelsConfig`, `writeModelsConfig`, `convertToPiModels`, `estimateModelParams`, `deriveProviderBaseUrl`, `getModelListEndpoints`, `fetchModelsResult`, `fetchModelDetail`, `enrichModelsWithRemoteMetadata`, `getDefaultModelsConfigPath`, `getDefaultCatalogPath`, `readPiCatalog`, `findCatalogModel`, `applyCatalogMetadata`, `extractModelLimits`, `extractModelCapabilities`, `inferModelInput`, `maskSecret`. Preset helpers (`PROVIDER_PRESETS`, `resolvePreset`, `listPresets`, `presetNames`) are re-exported from the package entry point and defined in `src/presets.js`.
 
-`mergeProviderConfig` throws `SettingsConflictError` (`code: "SETTINGS_CONFLICT"`, details on `.detail`) when a provider name would be rebound to a different base URL without `allowSettingsChange: true`. Use `detectProviderConflict(config, options)` to check for that situation before building a plan.
+`mergeProviderConfig` returns `{ config, providerName, matchedBy, addedModels, updatedModels, removedModels, warnings, createdProvider }`. `resolveProviderTarget` exposes the identity rule on its own, and `mergeModelEntry` the field-ownership merge, so a caller can preview both without writing.

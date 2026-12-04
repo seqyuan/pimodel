@@ -7,6 +7,7 @@ import {
   formatModelDescription,
   parseArgs,
   parseModelSelection,
+  parseModelsFlag,
   validateAnswer,
   validateBaseUrl,
   validateProviderName
@@ -42,19 +43,36 @@ function makeFeed(overrides = {}) {
   return { rl, feed };
 }
 
-test("parseArgs reads boolean and shorthand flags", () => {
+test("parseArgs reads the remaining boolean flags and the preset positional", () => {
   assert.deepEqual(parseArgs(["--help"]), { help: true });
   assert.deepEqual(parseArgs(["-h"]), { help: true });
   assert.deepEqual(parseArgs(["--version"]), { version: true });
   assert.deepEqual(parseArgs(["-v"]), { version: true });
-  assert.deepEqual(parseArgs(["--all", "--dry-run", "--replace", "--allow-settings-change", "--credential-only", "--no-enrich"]), {
-    all: true,
-    dryRun: true,
-    replaceExisting: true,
-    allowSettingsChange: true,
-    credentialOnly: true,
-    noEnrich: true
-  });
+  assert.deepEqual(parseArgs(["--dry-run", "--no-enrich"]), { dryRun: true, noEnrich: true });
+  assert.deepEqual(parseArgs(["bailian"]), { preset: "bailian" });
+  assert.deepEqual(parseArgs(["bailian", "--api-key", "k"]), { apiKey: "k", preset: "bailian" });
+});
+
+test("deprecated flags keep working and report themselves", () => {
+  assert.deepEqual(parseArgs(["--all"]).models, "all");
+  assert.deepEqual(parseArgs(["--credential-only"]).models, "none");
+  assert.equal(parseArgs(["--preset", "deepseek"]).preset, "deepseek");
+  assert.equal(parseArgs(["--preset", "deepseek"]).deprecations.length, 1);
+  const legacy = parseArgs(["--replace", "--allow-settings-change"]);
+  assert.equal(legacy.deprecations.length, 2);
+  assert.equal(legacy.replaceExisting, undefined);
+});
+
+test("only one positional preset is accepted", () => {
+  assert.throws(() => parseArgs(["bailian", "deepseek"]), /Only one provider preset/);
+});
+
+test("parseModelsFlag treats none as skip and delegates the rest", () => {
+  assert.deepEqual(parseModelsFlag("none"), { skipModels: true });
+  assert.deepEqual(parseModelsFlag(""), { allModels: true });
+  assert.deepEqual(parseModelsFlag("all"), { allModels: true });
+  assert.deepEqual(parseModelsFlag("1,3"), { modelIndexes: [1, 3], modelIds: [] });
+  assert.equal(parseModelsFlag(undefined), undefined);
 });
 
 test("parseArgs reads value flags in both space and equals forms", () => {
