@@ -9,6 +9,18 @@ export const DEFAULT_DETAIL_CONCURRENCY = 4;
 
 const DEFAULT_PI_CONFIG_RELATIVE_PATH = ".pi/agent/models.json";
 
+/**
+ * pi keeps the catalog it merged from its bundle and pi.dev in models-store.json.
+ * It is a private cache, so it is only ever read, never written, and every parse
+ * failure degrades to "no catalog" instead of an error.
+ */
+const PI_CATALOG_FILENAME = "models-store.json";
+
+// Catalog fields worth copying. `cost` is all-or-nothing: the schema requires
+// every sub-field once the object exists.
+const CATALOG_COST_FIELDS = ["input", "output", "cacheRead", "cacheWrite"];
+const CATALOG_COPY_FIELDS = ["reasoning", "input", "thinkingLevelMap", "compat", "promptCache", "inputLimits"];
+
 // Model ids for which no authoritative limits were returned. Values are
 // intentionally conservative: under-estimating a context window only makes PI
 // compact earlier, while over-estimating it produces rejected requests.
@@ -143,6 +155,104 @@ export function getDefaultModelsConfigPath() {
     return join(agentDir, "models.json");
   }
   return join(homedir(), DEFAULT_PI_CONFIG_RELATIVE_PATH);
+}
+
+/** Same agent directory as models.json, holding pi's merged model catalog. */
+export function getDefaultCatalogPath() {
+  return join(dirname(getDefaultModelsConfigPath()), PI_CATALOG_FILENAME);
+}
+
+/**
+ * Reads pi's catalog into a model-id index. Keys are the raw id and its lowercase
+ * form, so `DeepSeek-V4-Pro` and `deepseek-v4-pro` both match. Returns `undefined`
+ * when the file is missing or unparseable.
+ */
+export async function readPiCatalog(catalogPath = getDefaultCatalogPath(), log = () => {}) {
+  let content;
+  try {
+    content = await readFile(catalogPath, "utf8");
+  } catch {
+    return undefined;
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    log(`ignoring unreadable catalog ${catalogPath}`);
+    return undefined;
+  }
+
+  if (!isRecord(parsed)) {
+    return undefined;
+  }
+
+  const byModelId = new Map();
+  const providers = {};
+
+  for (const [providerId, value] of Object.entries(parsed)) {
+    const models = Array.isArray(value) ? value : Array.isArray(value?.models) ? value.models : undefined;
+    if (!models || models.length === 0) {
+      continue;
+    }
+    providers[providerId] = models;
+    for (const model of models) {
+      if (!isRecord(model) || typeof model.id !== "string") {
+        continue;
+      }
+      byModelId.set(model.id, model);
+      byModelId.set(model.id.toLowerCase(), model);
+    }
+  }
+
+  if (byModelId.size === 0) {
+    return undefined;
+  }
+
+  return { path: catalogPath, providers, byModelId };
+}
+
+export function findCatalogModel(catalog, modelId) {
+  if (!catalog || typeof modelId !== "string") {
+    return undefined;
+  }
+  return catalog.byModelId.get(modelId) ?? catalog.byModelId.get(modelId.toLowerCase());
+}
+
+/**
+ * Fills limits the endpoint did not report and copies capability metadata the
+ * endpoint cannot express. Endpoint answers always win; the catalog only fills
+ * gaps. Returns `{ model, fields }` so the CLI can report the provenance.
+ */
+export function applyCatalogMetadata(model, catalogEntry) {
+  if (!isRecord(catalogEntry)) {
+    return { model, fields: [] };
+  }
+
+  const next = { ...model };
+  const fields = [];
+
+  for (const key of ["contextWindow", "maxTokens"]) {
+    if (next[key] === undefined && typeof catalogEntry[key] === "number" && catalogEntry[key] > 0) {
+      next[key] = Math.trunc(catalogEntry[key]);
+      fields.push(key);
+    }
+  }
+
+  for (const key of CATALOG_COPY_FIELDS) {
+    if (next[key] === undefined && catalogEntry[key] !== undefined) {
+      next[key] = catalogEntry[key];
+      fields.push(key);
+    }
+  }
+
+  if (next.cost === undefined && isRecord(catalogEntry.cost)
+      && CATALOG_COST_FIELDS.every((key) => typeof catalogEntry.cost[key] === "number")) {
+    next.cost = { ...catalogEntry.cost };
+    fields.push("cost");
+  }
+
+  return { model: next, fields };
 }
 
 export function normalizeBaseUrl(baseUrl) {
@@ -429,6 +539,16 @@ export function convertToPiModels(models, includeProviderPrefix = false, provide
       piModel.reasoning = true;
     }
 
+    // Copied from pi's own catalog when the endpoint could not express them.
+    for (const key of ["thinkingLevelMap", "promptCache", "inputLimits", "compat"]) {
+      if (model[key] !== undefined) {
+        piModel[key] = model[key];
+      }
+    }
+    if (isRecord(model.cost) && CATALOG_COST_FIELDS.every((key) => typeof model.cost[key] === "number")) {
+      piModel.cost = { ...model.cost };
+    }
+
     return piModel;
   });
 }
@@ -446,6 +566,22 @@ export async function importModels(options = {}, log = () => {}) {
 
   const api = options.api ?? DEFAULT_API;
   const configPath = resolveConfigPath(options.configPath);
+
+  // Credential-only writes a key for a provider pi already knows. No discovery
+  // and no `models` array, so pi keeps its catalog metadata untouched.
+  if (options.credentialOnly) {
+    return await importCredentialOnly({
+      provider,
+      baseUrl: requestedBaseUrl,
+      apiKey: options.apiKey,
+      api,
+      compat: options.compat,
+      configPath,
+      dryRun: options.dryRun,
+      replaceExisting: options.replaceExisting
+    });
+  }
+
   const discovery = Array.isArray(options.fetchedModels)
     ? { models: options.fetchedModels, endpoint: options.discoveredEndpoint }
     : await fetchModelsResult(requestedBaseUrl, options.apiKey ?? "", log);
@@ -459,10 +595,34 @@ export async function importModels(options = {}, log = () => {}) {
     : requestedBaseUrl;
 
   const selectedModels = selectModels(discovery.models, options);
-  const enrichedModels = options.enrich === false
+  const remoteModels = options.enrich === false
     ? selectedModels.map((model) => ({ ...model }))
     : await enrichModelsWithRemoteMetadata(baseUrl, options.apiKey, selectedModels, log);
-  const piModels = convertToPiModels(enrichedModels, options.includeProviderPrefix, provider);
+
+  const catalogFields = new Map();
+  const enrichedModels = options.catalog
+    ? remoteModels.map((model) => {
+        const { model: next, fields } = applyCatalogMetadata(model, findCatalogModel(options.catalog, model.id));
+        if (fields.length > 0) {
+          catalogFields.set(next.id, fields);
+        }
+        return next;
+      })
+    : remoteModels;
+
+  let piModels = convertToPiModels(enrichedModels, options.includeProviderPrefix, provider);
+
+  // A provider-level compat already covers every model, so an identical copy on
+  // the model adds no meaning. Only exact matches are dropped.
+  if (options.compat) {
+    piModels = piModels.map((model) => {
+      if (model.compat && sameJson(model.compat, options.compat)) {
+        const { compat, ...rest } = model;
+        return rest;
+      }
+      return model;
+    });
+  }
   const estimatedModels = describeEstimatedModels(enrichedModels);
   const existingConfig = await readModelsConfig(configPath);
   const update = mergeProviderConfig(existingConfig, {
@@ -471,6 +631,7 @@ export async function importModels(options = {}, log = () => {}) {
     baseUrlAliases: [requestedBaseUrl],
     apiKey: options.apiKey,
     api,
+    compat: options.compat,
     models: piModels,
     replaceExisting: options.replaceExisting,
     allowSettingsChange: options.allowSettingsChange,
@@ -497,6 +658,9 @@ export async function importModels(options = {}, log = () => {}) {
     selectedModels: enrichedModels,
     piModels,
     estimatedModels,
+    credentialOnly: false,
+    catalogPath: options.catalog?.path,
+    catalogFields,
     addedModels: update.addedModels,
     updatedModels: update.updatedModels,
     skippedModels: update.skippedModels,
@@ -506,6 +670,78 @@ export async function importModels(options = {}, log = () => {}) {
     backupPath,
     dryRun: Boolean(options.dryRun)
   };
+}
+
+/**
+ * Writes or updates only the credential of a provider pi already knows.
+ *
+ * A `models` array must never be written here: pi replaces a catalog model with
+ * a `models` entry of the same id, so the thinner entries pimodel generates would
+ * strip cost, thinkingLevelMap, input limits and compat settings from the
+ * built-in catalog. Leaving `models` out keeps the catalog authoritative.
+ */
+async function importCredentialOnly({ provider, baseUrl, apiKey, api, compat, configPath, dryRun, replaceExisting }) {
+  const existingConfig = await readModelsConfig(configPath);
+  const update = mergeProviderConfig(existingConfig, {
+    provider,
+    baseUrl,
+    api,
+    apiKey,
+    compat,
+    credentialOnly: true,
+    models: [],
+    replaceExisting,
+    dryRun
+  });
+
+  const nextConfig = update.config.$schema
+    ? update.config
+    : { $schema: MODELS_SCHEMA_URL, ...update.config };
+
+  let backupPath;
+  if (!dryRun) {
+    ({ backupPath } = await writeModelsConfig(configPath, nextConfig));
+  }
+
+  return {
+    configPath,
+    provider,
+    matchedProvider: update.providerName,
+    matchedBy: update.matchedBy,
+    requestedBaseUrl: baseUrl,
+    baseUrl,
+    fetchedModels: [],
+    selectedModels: [],
+    piModels: [],
+    estimatedModels: [],
+    credentialOnly: true,
+    catalogFields: new Map(),
+    addedModels: [],
+    updatedModels: [],
+    skippedModels: [],
+    settingsConflict: undefined,
+    warnings: update.warnings,
+    createdProvider: update.createdProvider,
+    backupPath,
+    dryRun: Boolean(dryRun)
+  };
+}
+
+function sameJson(left, right) {
+  return stableStringify(left) === stableStringify(right);
+}
+
+function stableStringify(value) {
+  if (Array.isArray(value)) {
+    return `[${value.map(stableStringify).join(",")}]`;
+  }
+  if (isRecord(value)) {
+    const entries = Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`);
+    return `{${entries.join(",")}}`;
+  }
+  return JSON.stringify(value ?? null);
 }
 
 function describeEstimatedModels(models) {
@@ -698,11 +934,15 @@ export function mergeProviderConfig(config, options) {
   }
 
   if (matchedBy === "name") {
-    settingsConflict = describeSettingsConflict(providerName, providers[providerName], {
-      baseUrl,
-      baseUrlAliases: options.baseUrlAliases,
-      apiKey: options.apiKey
-    });
+    // Credential-only bumps never rebind an endpoint, so there is nothing to
+    // confirm: the stored baseUrl is left exactly as it is.
+    settingsConflict = options.credentialOnly
+      ? undefined
+      : describeSettingsConflict(providerName, providers[providerName], {
+          baseUrl,
+          baseUrlAliases: options.baseUrlAliases,
+          apiKey: options.apiKey
+        });
 
     if (settingsConflict) {
       // A dry run only previews the rebind; a real run needs explicit consent.
@@ -751,7 +991,10 @@ export function mergeProviderConfig(config, options) {
       baseUrl,
       api: options.api,
       ...(apiKeyValue ? { apiKey: apiKeyValue } : {}),
-      models: options.models
+      ...(options.compat ? { compat: options.compat } : {}),
+      // A credential-only provider leans on pi's catalog: writing `models` here
+      // would replace catalog entries and lose their metadata.
+      ...(options.credentialOnly ? {} : { models: options.models })
     };
 
     return {
@@ -759,11 +1002,47 @@ export function mergeProviderConfig(config, options) {
       providerName,
       matchedBy,
       settingsConflict,
-      addedModels: options.models,
+      addedModels: options.credentialOnly ? [] : options.models,
       updatedModels: [],
       skippedModels: [],
       warnings,
       createdProvider: true
+    };
+  }
+
+  if (options.credentialOnly) {
+    const nextProvider = { ...existingProvider };
+
+    if (apiKeyProvided) {
+      if (apiKeyValue) {
+        nextProvider.apiKey = apiKeyValue;
+      } else {
+        delete nextProvider.apiKey;
+      }
+    }
+    if (options.compat && nextProvider.compat === undefined) {
+      nextProvider.compat = options.compat;
+    }
+
+    const storedBaseUrl = normalizeBaseUrl(existingProvider.baseUrl);
+    if (baseUrl && storedBaseUrl && storedBaseUrl !== baseUrl) {
+      warnings.push(
+        `credential-only mode left provider "${providerName}" on its stored ${storedBaseUrl}; pass --allow-settings-change with --models to rebind it`
+      );
+    }
+
+    providers[providerName] = nextProvider;
+
+    return {
+      config: { ...config, providers },
+      providerName,
+      matchedBy,
+      settingsConflict,
+      addedModels: [],
+      updatedModels: [],
+      skippedModels: [],
+      warnings,
+      createdProvider: false
     };
   }
 
@@ -797,6 +1076,7 @@ export function mergeProviderConfig(config, options) {
     // wrong base URL or a rotated key can be corrected in place.
     baseUrl,
     api: options.api ?? existingProvider.api,
+    ...(options.compat ? { compat: options.compat } : {}),
     models: existingModels
   };
 

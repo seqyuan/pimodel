@@ -27,7 +27,8 @@ const VALUE_FLAGS = new Map([
   ["--provider", "provider"],
   ["--api", "api"],
   ["--models", "models"],
-  ["--config", "configPath"]
+  ["--config", "configPath"],
+  ["--preset", "preset"]
 ]);
 
 const BOOLEAN_FLAGS = new Map([
@@ -35,6 +36,7 @@ const BOOLEAN_FLAGS = new Map([
   ["--dry-run", "dryRun"],
   ["--replace", "replaceExisting"],
   ["--allow-settings-change", "allowSettingsChange"],
+  ["--credential-only", "credentialOnly"],
   ["--no-enrich", "noEnrich"]
 ]);
 

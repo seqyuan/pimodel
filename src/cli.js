@@ -20,12 +20,15 @@ import {
   deriveProviderBaseUrl,
   detectProviderConflict,
   fetchModelsResult,
+  getDefaultCatalogPath,
   importModels,
   maskSecret,
   normalizeBaseUrl,
   readModelsConfig,
+  readPiCatalog,
   resolveConfigPath
 } from "./core.js";
+import { listPresets, presetNames, resolvePreset } from "./presets.js";
 
 const { version: VERSION } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
@@ -71,17 +74,45 @@ async function main() {
 
 async function runImport(options) {
   try {
-    const baseUrl = options.baseUrl ?? await askText({
-      message: "Base URL",
-      placeholder: "https://api.openai.com/v1",
-      validate: validateBaseUrl
-    });
+    const preset = await resolvePresetChoice(options);
+
+    const baseUrl = options.baseUrl
+      ?? preset?.baseUrl
+      ?? await askText({
+        message: "Base URL",
+        placeholder: "https://api.openai.com/v1",
+        validate: validateBaseUrl
+      });
     const apiKey = options.apiKey ?? await resolveApiKey(options);
-    const provider = options.provider ?? await askText({
-      message: "Provider name",
-      placeholder: "openai",
-      validate: validateProviderName
-    });
+    const provider = options.provider
+      ?? preset?.id
+      ?? await askText({
+        message: "Provider name",
+        placeholder: "openai",
+        validate: validateProviderName
+      });
+    const api = options.api ?? preset?.api;
+
+    // A provider pi already ships models for needs the key alone: writing a
+    // `models` array would replace the catalog entries with thinner ones.
+    const credentialOnly = options.credentialOnly ?? Boolean(preset?.builtIn);
+
+    if (credentialOnly) {
+      const result = await importModels({
+        provider,
+        baseUrl,
+        apiKey,
+        api,
+        compat: preset?.compat,
+        configPath: options.configPath,
+        dryRun: options.dryRun,
+        replaceExisting: options.replaceExisting,
+        credentialOnly: true
+      }, (message) => console.error(`- ${message}`));
+
+      printSummary(result);
+      return;
+    }
 
     console.error("\nFetching models...");
     const discovery = await fetchModelsResult(baseUrl, apiKey, (message) => console.error(`- ${message}`));
@@ -103,7 +134,9 @@ async function runImport(options) {
       baseUrl,
       apiKey,
       provider,
-      api: options.api,
+      api,
+      compat: preset?.compat,
+      catalog: await readPiCatalog(getDefaultCatalogPath(), (message) => console.error(`- ${message}`)),
       configPath: options.configPath,
       dryRun: options.dryRun,
       replaceExisting: options.replaceExisting,
@@ -120,11 +153,52 @@ async function runImport(options) {
   }
 }
 
+/**
+ * Picks a known provider when the user did not name one. Custom endpoints keep
+ * the old behaviour: `--base-url` or a typed URL.
+ */
+async function resolvePresetChoice(options) {
+  if (options.preset !== undefined) {
+    const preset = resolvePreset(options.preset);
+    if (!preset) {
+      throw new UsageError(`Unknown preset: ${options.preset} (available: ${presetNames().join(", ")})`);
+    }
+    return preset;
+  }
+
+  if (options.baseUrl || !isInteractive()) {
+    return undefined;
+  }
+
+  const choice = await select({
+    message: "Provider",
+    options: [
+      ...listPresets().map((preset) => ({
+        value: preset.id,
+        label: preset.label,
+        hint: preset.builtIn ? `${preset.baseUrl} · models from pi's catalog` : preset.baseUrl
+      })),
+      { value: "custom", label: "Custom OpenAI-compatible endpoint", hint: "type the base URL yourself" }
+    ]
+  });
+
+  if (isCancel(choice)) {
+    cancel("Cancelled");
+    throw new CancelledError();
+  }
+
+  return choice === "custom" ? undefined : resolvePreset(choice);
+}
+
 function printSummary(result) {
   const action = result.createdProvider ? "created" : "updated";
   const matched = result.matchedBy === "name" || result.matchedBy === "new" ? "" : ` (matched by ${result.matchedBy})`;
   console.error(`\n${action} provider: ${result.matchedProvider}${matched}`);
   console.error(`config: ${result.configPath}`);
+
+  if (result.credentialOnly) {
+    console.error("mode: credential-only (models come from pi's own catalog)");
+  }
 
   if (normalizeBaseUrl(result.baseUrl) !== normalizeBaseUrl(result.requestedBaseUrl)) {
     console.error(`baseUrl: ${result.baseUrl} (adjusted from ${result.requestedBaseUrl}; PI appends /chat/completions)`);
@@ -141,6 +215,18 @@ function printSummary(result) {
   const reasoningModels = result.piModels.filter((model) => model.reasoning);
   if (imageModels.length > 0 || reasoningModels.length > 0) {
     console.error(`capabilities: ${imageModels.length} image | ${reasoningModels.length} reasoning`);
+  }
+
+  if (result.catalogFields?.size > 0) {
+    const keys = new Set();
+    for (const fields of result.catalogFields.values()) {
+      for (const field of fields) {
+        keys.add(field);
+      }
+    }
+    console.error(
+      `metadata: ${result.catalogFields.size} model(s) filled from pi's catalog (${[...keys].join(", ")})`
+    );
   }
 
   if (result.estimatedModels.length > 0) {
@@ -382,6 +468,8 @@ Options:
   --models <list>     "all", numbers ("1,3"), ranges ("1-5"), or model IDs
   --all               Import every discovered model
   --config <path>     Alternate models.json path
+  --preset <name>     Known provider (${presetNames().join(", ")}); skips the base URL prompt
+  --credential-only   Write only the apiKey and keep pi's own catalog models
   --dry-run           Print the plan and write nothing
   --replace           Overwrite metadata of models that already exist
   --allow-settings-change

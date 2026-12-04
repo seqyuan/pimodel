@@ -7,6 +7,7 @@ import {
   DEFAULT_API,
   MODELS_SCHEMA_URL,
   SettingsConflictError,
+  applyCatalogMetadata,
   convertToPiModels,
   deriveProviderBaseUrl,
   detectProviderConflict,
@@ -14,6 +15,8 @@ import {
   extractModelCapabilities,
   extractModelLimits,
   fetchModelsResult,
+  findCatalogModel,
+  getDefaultCatalogPath,
   getDefaultModelsConfigPath,
   getModelListEndpoints,
   importModels,
@@ -22,10 +25,12 @@ import {
   mergeProviderConfig,
   parseModelList,
   readModelsConfig,
+  readPiCatalog,
   resolveConfigPath,
   selectModels,
   writeModelsConfig
 } from "../src/core.js";
+import { listPresets, presetNames, resolvePreset } from "../src/presets.js";
 
 async function tempConfigPath() {
   const directory = await mkdtemp(join(tmpdir(), "pimodel-test-"));
@@ -560,4 +565,222 @@ test("writeModelsConfig creates missing directories", async () => {
   await mkdir(join(directory, "nested"), { recursive: true });
   await writeModelsConfig(configPath, { providers: {} });
   assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")), { providers: {} });
+});
+
+test("presets expose known providers and report unknown names", () => {
+  assert.deepEqual(presetNames().sort(), ["bailian", "deepseek"]);
+  assert.equal(resolvePreset("DeepSeek").id, "deepseek");
+  assert.equal(resolvePreset("deepseek").builtIn, true);
+  assert.equal(resolvePreset("bailian").builtIn, false);
+  assert.equal(resolvePreset("bailian").baseUrl, "https://dashscope.aliyuncs.com/compatible-mode/v1");
+  assert.deepEqual(resolvePreset("bailian").compat, { thinkingFormat: "qwen" });
+  assert.equal(resolvePreset("nope"), undefined);
+  assert.equal(resolvePreset(""), undefined);
+  assert.equal(listPresets().length, 2);
+});
+
+async function writeCatalog(directory, catalog) {
+  const path = join(directory, "models-store.json");
+  await writeFile(path, JSON.stringify(catalog), "utf8");
+  return path;
+}
+
+test("readPiCatalog indexes models by id and survives a missing or broken file", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pimodel-cat-"));
+
+  assert.equal(await readPiCatalog(join(directory, "missing.json")), undefined);
+
+  const brokenPath = join(directory, "broken.json");
+  await writeFile(brokenPath, "{not json", "utf8");
+  assert.equal(await readPiCatalog(brokenPath), undefined);
+
+  const path = await writeCatalog(directory, {
+    deepseek: {
+      models: [{ id: "deepseek-v4-pro", contextWindow: 1000000, maxTokens: 384000, reasoning: true }]
+    },
+    "weird-shape": [],
+    "no-models": { models: "nope" }
+  });
+  const catalog = await readPiCatalog(path);
+
+  assert.equal(catalog.byModelId.size, 1, "a lowercase id needs no duplicate key");
+  assert.equal(findCatalogModel(catalog, "deepseek-v4-pro").maxTokens, 384000);
+  assert.equal(findCatalogModel(catalog, "DeepSeek-V4-Pro").contextWindow, 1000000);
+  assert.equal(findCatalogModel(catalog, "unknown"), undefined);
+  assert.deepEqual(Object.keys(catalog.providers), ["deepseek"]);
+});
+
+test("applyCatalogMetadata fills gaps but never overrides the endpoint", () => {
+  const entry = {
+    contextWindow: 262144,
+    maxTokens: 131072,
+    reasoning: true,
+    input: ["text", "image"],
+    thinkingLevelMap: { high: "high", max: null },
+    compat: { thinkingFormat: "qwen" },
+    cost: { input: 2, output: 6, cacheRead: 0.25, cacheWrite: 2.5 }
+  };
+
+  const { model, fields } = applyCatalogMetadata({ id: "qwen3.8-max" }, entry);
+  assert.equal(model.contextWindow, 262144);
+  assert.equal(model.reasoning, true);
+  assert.deepEqual(model.input, ["text", "image"]);
+  assert.deepEqual(model.cost, entry.cost);
+  assert.deepEqual(model.thinkingLevelMap, entry.thinkingLevelMap);
+  assert.ok(fields.includes("contextWindow"));
+  assert.ok(fields.includes("cost"));
+
+  const endpointWins = applyCatalogMetadata(
+    { id: "qwen3.8-max", contextWindow: 32000, maxTokens: 4096, reasoning: false, input: ["text"] },
+    entry
+  );
+  assert.equal(endpointWins.model.contextWindow, 32000);
+  assert.equal(endpointWins.model.maxTokens, 4096);
+  assert.equal(endpointWins.model.reasoning, false);
+  assert.deepEqual(endpointWins.model.input, ["text"]);
+  assert.deepEqual(endpointWins.fields, ["thinkingLevelMap", "compat", "cost"]);
+});
+
+test("applyCatalogMetadata copies cost only when every required sub-field exists", () => {
+  const { model } = applyCatalogMetadata({ id: "x" }, { cost: { input: 1, output: 2 } });
+  assert.equal(model.cost, undefined);
+});
+
+test("convertToPiModels carries catalog-only fields into models.json", () => {
+  const [model] = convertToPiModels([{
+    id: "qwen3.8-max",
+    contextWindow: 262144,
+    maxTokens: 131072,
+    reasoning: true,
+    input: ["text", "image"],
+    thinkingLevelMap: { high: "high" },
+    compat: { thinkingFormat: "qwen" },
+    cost: { input: 2, output: 6, cacheRead: 0.25, cacheWrite: 2.5 }
+  }]);
+
+  assert.deepEqual(model.thinkingLevelMap, { high: "high" });
+  assert.deepEqual(model.compat, { thinkingFormat: "qwen" });
+  assert.deepEqual(model.cost, { input: 2, output: 6, cacheRead: 0.25, cacheWrite: 2.5 });
+});
+
+test("mergeProviderConfig credential-only creates a provider without a models array", () => {
+  const result = mergeProviderConfig({ providers: {} }, {
+    provider: "deepseek",
+    baseUrl: "https://api.deepseek.com",
+    apiKey: "sk-1",
+    api: DEFAULT_API,
+    credentialOnly: true,
+    models: []
+  });
+
+  assert.equal(result.createdProvider, true);
+  assert.equal("models" in result.config.providers.deepseek, false, "pi's catalog must stay authoritative");
+  assert.deepEqual(result.config.providers.deepseek, {
+    baseUrl: "https://api.deepseek.com",
+    api: DEFAULT_API,
+    apiKey: "sk-1"
+  });
+});
+
+test("mergeProviderConfig credential-only rotates the key without touching models or baseUrl", () => {
+  const config = {
+    providers: {
+      deepseek: { baseUrl: "https://proxy.test/v1", api: DEFAULT_API, apiKey: "old", models: [{ id: "kept" }] }
+    }
+  };
+
+  const result = mergeProviderConfig(config, {
+    provider: "deepseek",
+    baseUrl: "https://api.deepseek.com",
+    apiKey: "new",
+    api: DEFAULT_API,
+    credentialOnly: true,
+    models: []
+  });
+
+  assert.equal(result.config.providers.deepseek.apiKey, "new");
+  assert.equal(result.config.providers.deepseek.baseUrl, "https://proxy.test/v1");
+  assert.deepEqual(result.config.providers.deepseek.models, [{ id: "kept" }]);
+  assert.equal(result.settingsConflict, undefined, "credential-only never rebinds");
+  assert.match(result.warnings.join(" "), /credential-only mode left provider "deepseek"/);
+});
+
+test("importModels credential-only skips discovery entirely", async () => {
+  const configPath = await tempConfigPath();
+  const result = await importModels({
+    provider: "deepseek",
+    baseUrl: "https://api.deepseek.com",
+    apiKey: "sk-key",
+    configPath,
+    credentialOnly: true
+  });
+
+  assert.equal(result.credentialOnly, true);
+  assert.deepEqual(result.piModels, []);
+  const written = JSON.parse(await readFile(configPath, "utf8"));
+  assert.equal("models" in written.providers.deepseek, false);
+  assert.equal(written.providers.deepseek.apiKey, "sk-key");
+});
+
+test("importModels copies catalog metadata for models the endpoint underspecifies", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pimodel-imp-"));
+  const configPath = join(directory, "models.json");
+  const path = await writeCatalog(directory, {
+    "qwen-token-plan": {
+      models: [{ id: "qwen3.8-max", contextWindow: 262144, maxTokens: 131072, reasoning: true, input: ["text", "image"] }]
+    }
+  });
+
+  const result = await importModels({
+    provider: "bailian",
+    baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    apiKey: "sk",
+    compat: { thinkingFormat: "qwen" },
+    catalog: await readPiCatalog(path),
+    configPath,
+    enrich: false,
+    fetchedModels: [{ id: "qwen3.8-max" }, { id: "mystery" }],
+    discoveredEndpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1/models"
+  });
+
+  assert.deepEqual([...result.catalogFields.keys()], ["qwen3.8-max"]);
+  const written = JSON.parse(await readFile(configPath, "utf8"));
+  const [catalogued, untouched] = written.providers.bailian.models;
+  assert.equal(catalogued.contextWindow, 262144);
+  assert.equal(catalogued.maxTokens, 131072);
+  assert.deepEqual(catalogued.input, ["text", "image"]);
+  assert.equal(catalogued.reasoning, true);
+  assert.equal(untouched.contextWindow, 8192, "still conservative when nothing is known");
+  assert.deepEqual(written.providers.bailian.compat, { thinkingFormat: "qwen" });
+});
+
+test("importModels drops a model compat that is identical to the provider compat", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pimodel-dedupe-"));
+  const configPath = join(directory, "models.json");
+  const path = await writeCatalog(directory, {
+    "qwen-token-plan": {
+      models: [
+        { id: "same", compat: { thinkingFormat: "qwen" }, contextWindow: 1000, maxTokens: 100 },
+        { id: "different", compat: { thinkingFormat: "qwen", supportsStore: false }, contextWindow: 1000, maxTokens: 100 }
+      ]
+    }
+  });
+
+  await importModels({
+    provider: "bailian",
+    baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    apiKey: "sk",
+    compat: { thinkingFormat: "qwen" },
+    catalog: await readPiCatalog(path),
+    configPath,
+    enrich: false,
+    fetchedModels: [{ id: "same" }, { id: "different" }],
+    discoveredEndpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1/models"
+  });
+
+  const written = JSON.parse(await readFile(configPath, "utf8"));
+  const [same, different] = written.providers.bailian.models;
+  assert.equal("compat" in same, false, "identical to the provider-level compat");
+  assert.deepEqual(different.compat, { thinkingFormat: "qwen", supportsStore: false });
+  assert.deepEqual(written.providers.bailian.compat, { thinkingFormat: "qwen" });
 });

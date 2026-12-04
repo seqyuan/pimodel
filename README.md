@@ -22,10 +22,36 @@ The tool will interactively prompt for:
 
 | Prompt | Description |
 |---|---|
-| Base URL | Provider base URL (e.g. `https://api.openai.com/v1`) |
+| Provider | A known provider (`deepseek`, `bailian`), or a custom endpoint |
+| Base URL | Only for a custom endpoint (e.g. `https://api.openai.com/v1`) |
 | API Key | API key, hidden while typing; leave empty for local providers |
 | Provider name | PI provider name to create or update |
 | Models | Choose models interactively from the fetched provider catalog |
+
+### Known providers (presets)
+
+`--preset` fills in the base URL, the API and the provider name, so only the key
+is left to type:
+
+```bash
+pimodel --preset deepseek --api-key "$DEEPSEEK_API_KEY"
+pimodel --preset bailian  --api-key "$DASHSCOPE_API_KEY"
+```
+
+| Preset | Base URL | Notes |
+|---|---|---|
+| `deepseek` | `https://api.deepseek.com` | pi already ships these models → **credential-only** |
+| `bailian` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | adds `compat.thinkingFormat: "qwen"` |
+
+A preset marked `builtIn` writes **only the API key**, never a `models` array. pi
+replaces a catalog model with any `models` entry sharing its id, so writing the
+thinner entries this tool generates would strip `cost`, `thinkingLevelMap`,
+`inputLimits` and `compat` from pi's own catalog. Leaving `models` out keeps the
+catalog authoritative. `--credential-only` applies the same rule to any provider.
+
+For a preset that pi does *not* ship, models are still discovered from the
+endpoint and their metadata is copied from pi's catalog by model id (see
+[Model fields](#model-fields)).
 
 ### Scripted / non-interactive imports
 
@@ -47,6 +73,8 @@ pimodel --base-url https://api.openai.com/v1 \
 | `--models <list>` | `all`, numbers (`1,3`), ranges (`1-5`), or model IDs |
 | `--all` | Import every discovered model |
 | `--config <path>` | Alternate `models.json` path |
+| `--preset <name>` | Known provider (`deepseek`, `bailian`); skips the base URL prompt |
+| `--credential-only` | Write only the API key and keep pi's own catalog models |
 | `--dry-run` | Print the plan and write nothing |
 | `--replace` | Overwrite metadata of models that already exist |
 | `--allow-settings-change` | Rebind an existing provider name to a different base URL |
@@ -162,10 +190,11 @@ Only the fields pi actually needs are written, in the format of the current
 |---|---|
 | `id` | the id returned by the provider |
 | `name` | the provider display name, falling back to `id` |
-| `contextWindow` | detail endpoint → list payload → estimate from the model id |
+| `contextWindow` | detail endpoint → pi's catalog → estimate from the model id |
 | `maxTokens` | same chain |
-| `reasoning` | endpoint capability flags → model-id pattern |
-| `input` | endpoint modalities/vision flags → model-id pattern; written as `["text", "image"]` and only when image input is verifiable |
+| `reasoning` | endpoint capability flags → pi's catalog → model-id pattern |
+| `input` | endpoint modalities/vision flags → pi's catalog → model-id pattern; written as `["text", "image"]` and only when image input is verifiable |
+| `thinkingLevelMap`, `compat`, `cost`, `promptCache`, `inputLimits` | pi's catalog, when the endpoint cannot express them |
 
 `input` is omitted for text-only models because pi already defaults to
 `["text"]`. Image support is claimed only when the endpoint declares it or the
@@ -174,10 +203,20 @@ model id identifies an unambiguous vision family (`-vl`, `vision`, `omni`,
 stays text-only, since a wrong claim makes pi attach images the endpoint rejects.
 
 Explicit `false` values from the endpoint override the id heuristics in both
-directions. `cost`, `inputLimits`, `promptCache`, `samplingParams`, `headers`,
-`compat`, `thinkingLevelMap`, and per-model `api`/`baseUrl` are left unset so pi
-applies its own defaults;
-edit `models.json` by hand if a provider needs them.
+directions. Provider-level `compat` is written once and a model-level copy that
+matches it exactly is dropped. `cost` is copied only when all four required
+sub-fields are present.
+
+pi's catalog (`$PI_CODING_AGENT_DIR/models-store.json`) is read, never written;
+if it is missing or unparseable the tool silently falls back to discovery and
+estimates. The summary reports how many models were filled from it:
+
+```text
+metadata: 1 model(s) filled from pi's catalog (contextWindow, maxTokens, reasoning, input, thinkingLevelMap, compat, cost)
+```
+
+Fields left unset stay at pi's defaults, so
+`samplingParams` and per-model `api`/`baseUrl` are only written by hand.
 
 ## Programmatic use
 
@@ -198,6 +237,6 @@ const result = await importModels({
 console.log(result.configPath, result.addedModels.length, result.warnings);
 ```
 
-Other exports: `parseModelList`, `selectModels`, `mergeProviderConfig`, `readModelsConfig`, `writeModelsConfig`, `convertToPiModels`, `estimateModelParams`, `deriveProviderBaseUrl`, `getModelListEndpoints`, `fetchModelsResult`, `fetchModelDetail`, `enrichModelsWithRemoteMetadata`, `getDefaultModelsConfigPath`, `extractModelLimits`, `extractModelCapabilities`, `inferModelInput`, `detectProviderConflict`, `maskSecret`, `SettingsConflictError`.
+Other exports: `parseModelList`, `selectModels`, `mergeProviderConfig`, `readModelsConfig`, `writeModelsConfig`, `convertToPiModels`, `estimateModelParams`, `deriveProviderBaseUrl`, `getModelListEndpoints`, `fetchModelsResult`, `fetchModelDetail`, `enrichModelsWithRemoteMetadata`, `getDefaultModelsConfigPath`, `getDefaultCatalogPath`, `readPiCatalog`, `findCatalogModel`, `applyCatalogMetadata`, `extractModelLimits`, `extractModelCapabilities`, `inferModelInput`, `detectProviderConflict`, `maskSecret`, `SettingsConflictError`. Presets live in `@seqyuan/pimodel/src/presets.js` as `PROVIDER_PRESETS`, `resolvePreset`, `listPresets`, `presetNames`.
 
 `mergeProviderConfig` throws `SettingsConflictError` (`code: "SETTINGS_CONFLICT"`, details on `.detail`) when a provider name would be rebound to a different base URL without `allowSettingsChange: true`. Use `detectProviderConflict(config, options)` to check for that situation before building a plan.
