@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.5.0 — 2026-12-04
+
+- **Breaking: imports are now declarative.** The selected models become the provider's model list: unselected entries are **removed** and their ids are listed. `--replace` is gone because every surviving model is reconciled instead of skipped.
+- **Breaking: settings are overwritten in place, always.** `--allow-settings-change`, `SettingsConflictError`, `detectProviderConflict`, and the interactive rebind prompt are gone. A preset rebinds its own provider id; a custom endpoint updates whichever provider already uses its base URL.
+- **New: identity rule.** A name bound to a different base URL is never taken over — the import lands on a suffixed id (`openai-2`) and says so, so two vendors cannot share one entry without a prompt.
+- **New: field ownership on update.** `contextWindow`/`maxTokens` are overwritten only by a value measured from the endpoint or pi's catalog; an estimate never overwrites, so a hand-corrected limit survives. `samplingParams`, `headers`, and per-model `api`/`baseUrl` are never touched.
+- **Flags reduced from 13 to 9.** Presets are a positional argument (`pimodel bailian`), `--models none` replaces `--credential-only`, and `--all` is redundant with `--models all`. Deprecated aliases (`--preset`, `--all`, `--replace`, `--allow-settings-change`, `--credential-only`) still parse and print a `deprecated:` line; they will be removed in 0.6.0.
+- `--models none` keeps the stored base URL of an existing provider, so a credential-only write cannot break a proxy setup.
+- Added `resolveProviderTarget` and `mergeModelEntry` exports; `mergeProviderConfig` now also returns `removedModels`.
+
 ## v0.4.3 — 2026-12-04
 
 - **`--preset bailian` now targets the MaaS token-plan gateway** (`https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`), which serves Bailian in cn-beijing. The previous DashScope endpoint moved to **`--preset bailian-dashscope`**, so both remain reachable.
