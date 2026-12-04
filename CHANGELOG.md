@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.4.0 — 2026-12-04
+
+- **New:** provider presets. `pimodel --preset deepseek --api-key …` and `pimodel --preset bailian --api-key …` fill in the base URL, API and provider name, so the key is the only thing to type. The interactive flow now starts with a provider picker.
+- **New:** credential-only mode (`--credential-only`, or automatic for a preset pi already ships). It writes just the API key and no `models` array, because pi replaces a catalog model with a `models` entry of the same id — writing the thinner entries this tool generates used to strip `cost`, `thinkingLevelMap`, `inputLimits` and `compat` from pi's own catalog.
+- **New:** model metadata is filled from pi's catalog (`models-store.json`) when the endpoint cannot express it: `contextWindow`, `maxTokens`, plus `reasoning`, `input`, `thinkingLevelMap`, `compat`, `promptCache`, `inputLimits` and `cost`. Endpoint answers still win; the catalog only fills gaps. The summary reports how many models it covered.
+- Bailian gets `compat.thinkingFormat: "qwen"` (top-level `enable_thinking`). A model-level `compat` identical to the provider-level one is dropped instead of duplicated.
+- pi's catalog is read-only and degrades silently when missing or unparseable, so an older or newer pi cannot break the import.
+- `cost` is copied only when all four required sub-fields are present.
+- Added `getDefaultCatalogPath`, `readPiCatalog`, `findCatalogModel`, `applyCatalogMetadata` and `src/presets.js` exports.
+
 ## v0.3.0 — 2026-12-04
 
 - **Behavior change:** a provider name is no longer silently rebound to a different base URL. `mergeProviderConfig` throws `SettingsConflictError` (`code: "SETTINGS_CONFLICT"`) when the supplied base URL differs from the stored one, leaving `models.json` untouched.
