@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.4.3 — 2026-12-04
+
+- **`--preset bailian` now targets the MaaS token-plan gateway** (`https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`), which serves Bailian in cn-beijing. The previous DashScope endpoint moved to **`--preset bailian-dashscope`**, so both remain reachable.
+- The two Bailian gateways reject keys with different bodies (`InvalidApiKey` vs `invalid_api_key`), so each preset's auth hint now names the other gateway to try.
+- Documented that the `/v1` segment is required: `…/compatible-mode/models` returns 404 while `…/compatible-mode/v1/models` answers. A base URL typed without `/v1` still ends up stored correctly, because discovery probes `/v1/models` first.
+- Guarded by tests: every non-builtin preset URL ends in `/v1`, and no-v1 input is normalised after discovery.
+
 ## v0.4.2 — 2026-12-04
 
 - A rejected API key now reports what the provider actually said instead of a generic "check the API key". Failed responses are parsed and the remote message is appended, so a `401` from Bailian reads `Incorrect API key provided. For details, see: …`.
